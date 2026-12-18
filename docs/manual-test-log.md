@@ -83,6 +83,15 @@ Test hod: `ter_zephyrus`
 ## Test Runs
 
 ---
+SHA: `818776e` + uncommitted trailing-garbage fix (see git log for the fix commit)
+Timestamp: `17/12/2026`
+Test hod: `testing/vgr_j5.hod`
+
+**Goal**: Load a HOD with 90 stale bytes after the final top-level `INFO` form.
+
+Headless parse (`HODModel::parse_with_external`): loads, Meshes=82, Joints=402, Markers=8, EngineGlows=3, CollisionMeshes=1, Dockpaths=2 - [x] PASS. Load in the editor UI, save and in-game test: NOT run (no GUI/game on the dev host).
+
+---
 SHA: `3dc8ed8b292cb0dbf0edafa17fd3979fc8ce79a7`
 Timestamp: `01/06/2026 14:05`
 Test hod: `ter_zephyrus`

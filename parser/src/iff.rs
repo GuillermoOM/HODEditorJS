@@ -181,6 +181,41 @@ impl IffChunk {
         }
     }
 
+    /// Reads every top-level chunk of a HOD file.
+    ///
+    /// Some tools leave stale bytes after the last real chunk (observed in
+    /// `testing/vgr_j5.hod`: a 90-byte leftover of an older `FORM INFO`
+    /// write after the final `INFO` form). The game ignores such a tail, so
+    /// a read failure is tolerated ONLY once both `HVMD` and `DTRM` forms
+    /// have already been parsed, i.e. when everything meaningful is in hand.
+    /// A failure before that (a truncated or corrupt model) is still an
+    /// error. Do NOT loosen this to "any failure after the first chunk".
+    pub fn read_top_level_chunks(bytes: &[u8]) -> io::Result<Vec<Self>> {
+        let mut cursor = Cursor::new(bytes);
+        let mut chunks: Vec<Self> = Vec::new();
+        while cursor.position() < bytes.len() as u64 {
+            let start = cursor.position();
+            match Self::read_chunk(&mut cursor) {
+                Ok(chunk) => chunks.push(chunk),
+                Err(e) => {
+                    let has_core = chunks.iter().any(|c| c.id.trim() == "HVMD")
+                        && chunks.iter().any(|c| c.id.trim() == "DTRM");
+                    if has_core {
+                        println!(
+                            "[RUST] Ignoring {} trailing unparseable byte(s) at offset {:#x} after the last valid chunk: {}",
+                            bytes.len() as u64 - start,
+                            start,
+                            e
+                        );
+                        break;
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Ok(chunks)
+    }
+
     /// Serializes the chunk into a writer
     pub fn write_chunk<W: Write>(&self, writer: &mut W) -> io::Result<()> {
         match self.chunk_type {
@@ -341,5 +376,30 @@ mod tests {
         assert_eq!(chunk.chunk_type, ChunkType::Default);
         assert_eq!(chunk.data.len(), 0x01000000);
         assert_eq!(cursor.position(), 8 + 0x01000000);
+    }
+
+    fn form(id: &[u8; 4], inner: &[u8]) -> Vec<u8> {
+        let mut v = b"FORM".to_vec();
+        v.extend_from_slice(&((inner.len() + 4) as u32).to_be_bytes());
+        v.extend_from_slice(id);
+        v.extend_from_slice(inner);
+        v
+    }
+
+    #[test]
+    fn tolerates_trailing_garbage_after_core_chunks() {
+        let mut bytes = form(b"HVMD", &[]);
+        bytes.extend(form(b"DTRM", &[]));
+        bytes.extend(form(b"INFO", &[]));
+        bytes.extend_from_slice(&[0x00, 0x00, 0x20, 0x00, 0x24, 0x00, 0x25, 0x00, 0xd8, 0x00]);
+        let chunks = IffChunk::read_top_level_chunks(&bytes).unwrap();
+        assert_eq!(chunks.len(), 3);
+    }
+
+    #[test]
+    fn rejects_truncated_file_missing_core_chunks() {
+        let mut bytes = form(b"HVMD", &[]);
+        bytes.extend_from_slice(b"FORM\x00\x10\x00\x00DTRM"); // DTRM claims more than exists
+        assert!(IffChunk::read_top_level_chunks(&bytes).is_err());
     }
 }

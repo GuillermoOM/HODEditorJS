@@ -2399,13 +2399,8 @@ pub fn save_edits(original_bytes: &[u8], updated_model: &HODModel) -> Result<Vec
             children: Vec::new(),
         });
     } else {
-        let mut cursor = Cursor::new(original_bytes);
-        while cursor.position() < original_bytes.len() as u64 {
-            match IffChunk::read_chunk(&mut cursor) {
-                Ok(chunk) => chunks.push(chunk),
-                Err(e) => return Err(format!("IFF boundary read error: {}", e)),
-            }
-        }
+        chunks = IffChunk::read_top_level_chunks(original_bytes)
+            .map_err(|e| format!("IFF boundary read error: {}", e))?;
     }
 
     let is_v2 = chunks.iter().any(|c| c.id == "POOL") || updated_model.version >= 0x200;

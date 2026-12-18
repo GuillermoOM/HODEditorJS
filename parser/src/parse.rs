@@ -320,19 +320,15 @@ impl HODModel {
             "[RUST] HODModel::parse: Initiating with {} bytes.",
             bytes.len()
         );
-        let mut cursor = Cursor::new(bytes);
 
         // Step 1: Parse the top-level IFF container
-        let mut chunks = Vec::new();
-        while cursor.position() < bytes.len() as u64 {
-            match IffChunk::read_chunk(&mut cursor) {
-                Ok(chunk) => chunks.push(chunk),
-                Err(e) => {
-                    println!("[RUST] IFF boundary read error: {}", e);
-                    return Err(format!("IFF boundary read error: {}", e));
-                }
+        let chunks = match IffChunk::read_top_level_chunks(bytes) {
+            Ok(chunks) => chunks,
+            Err(e) => {
+                println!("[RUST] IFF boundary read error: {}", e);
+                return Err(format!("IFF boundary read error: {}", e));
             }
-        }
+        };
         println!("[RUST] HODModel::parse: Chunks parsed: {}", chunks.len());
 
         let hod_file_path_buf = hod_file_path.map(|p| std::path::Path::new(p).to_path_buf());
