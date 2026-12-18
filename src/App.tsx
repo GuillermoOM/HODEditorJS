@@ -7,7 +7,7 @@ import { Inspector } from "./components/Inspector";
 import { AnimationDock } from "./components/AnimationDock";
 import { SetupWizard } from "./components/SetupWizard";
 import { SettingsModal } from "./components/SettingsModal";
-import { updateDynamicShaderSlots } from "./texture_utils";
+import { updateDynamicShaderSlots, normalizeLayerSelectorTextures } from "./texture_utils";
 import * as THREE from "three";
 import { CoordinateSpace, matrixRotationToHodRadians, stripBoundsFromQuaternion } from "./transform_utils";
 import { DEFAULT_TRAIL_PREVIEW, engineShapePoints, withEngineShapePoints, type EngineTrailPreviewSettings } from "./engine_trail";
@@ -344,9 +344,15 @@ function App() {
           keeperPath: keeperTxtPaths.length > 0 ? keeperTxtPaths[0] : null 
         });
         
+        // Name layer-selector textures ("J5_EXPORT[5]") after the material
+        // slot that uses them so DIFF/GLOW group together (see texture_utils.ts).
+        const normalizedTex = normalizeLayerSelectorTextures(parsedModel.textures || [], parsedModel.materials || []);
+
         // Ensure collections are arrays to prevent undefined issues
         const processedModel: HODModel = {
           ...parsedModel,
+          textures: normalizedTex.textures,
+          materials: normalizedTex.materials,
           nav_lights: parsedModel.nav_lights || [],
           engine_burns: parsedModel.engine_burns || [],
           engine_glows: parsedModel.engine_glows || [],

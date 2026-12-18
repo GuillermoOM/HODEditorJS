@@ -237,3 +237,61 @@ export function updateDynamicShaderSlots(dynamicShaders: {name: string, slots: s
   }
   KNOWN_TYPES = Array.from(newTypes);
 }
+
+// Exporters such as the HW2 PSD plugin name LMIP textures after the PSD layer
+// ("J5_EXPORT.psd[5]", "J5_EXPORT.psd[6]"), which the parser shortens to
+// "J5_EXPORT[5]DXT5". These carry no _DIFF/_GLOW role suffix, so
+// parseTextureGroups would show every layer as its own one-texture group.
+// The role is not in the name but in the material: the texture bound to a
+// shader slot takes that slot's suffix and loses its "[N]" selector, e.g.
+// diffuse slot -> "J5_EXPORT_DIFFDXT5", glow slot -> "J5_EXPORT_GLOWDXT5",
+// which then group together as "J5_EXPORT". Names are labels only (save
+// re-resolves bindings by name and both lists are renamed together), so this
+// is safe to run on load. A texture is left alone when its role is
+// ambiguous (bound to different slots) or when the new name would collide.
+const LAYER_SELECTOR = /\[\d+\]$/;
+
+export function normalizeLayerSelectorTextures<
+  T extends { name: string; format: string },
+  M extends { shader_name: string; texture_maps: string[] }
+>(textures: T[], materials: M[]): { textures: T[]; materials: M[]; renamed: number } {
+  const stripFormat = (t: T) =>
+    t.name.toUpperCase().endsWith(t.format.toUpperCase())
+      ? t.name.substring(0, t.name.length - t.format.length)
+      : t.name;
+
+  const roles = new Map<string, Set<string>>(); // texture name -> expected suffixes
+  for (const mat of materials) {
+    (mat.texture_maps || []).forEach((texName, slot) => {
+      if (!texName) return;
+      const suffix = getExpectedTextureType(mat.shader_name, slot);
+      if (!suffix) return;
+      if (!roles.has(texName)) roles.set(texName, new Set());
+      roles.get(texName)!.add(suffix);
+    });
+  }
+
+  const taken = new Set(textures.map((t) => t.name.toUpperCase()));
+  const renames = new Map<string, string>();
+  for (const tex of textures) {
+    const base = stripFormat(tex);
+    if (!LAYER_SELECTOR.test(base)) continue;
+    if (KNOWN_TYPES.some((k) => base.toUpperCase().endsWith(k))) continue;
+    const suffixes = roles.get(tex.name);
+    if (!suffixes || suffixes.size !== 1) continue;
+    const newName = base.replace(LAYER_SELECTOR, "") + [...suffixes][0] + tex.format;
+    if (taken.has(newName.toUpperCase())) continue;
+    taken.add(newName.toUpperCase());
+    renames.set(tex.name, newName);
+  }
+  if (renames.size === 0) return { textures, materials, renamed: 0 };
+
+  return {
+    textures: textures.map((t) => (renames.has(t.name) ? { ...t, name: renames.get(t.name)! } : t)),
+    materials: materials.map((m) => ({
+      ...m,
+      texture_maps: (m.texture_maps || []).map((n) => renames.get(n) ?? n),
+    })),
+    renamed: renames.size,
+  };
+}

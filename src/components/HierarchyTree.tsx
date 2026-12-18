@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { HODModel, HODAnimation, HODDockpath } from "./Viewport";
-import { parseTextureGroups, KNOWN_TYPES, getExpectedTextureType } from "../texture_utils";
+import { parseTextureGroups, KNOWN_TYPES, getExpectedTextureType, normalizeLayerSelectorTextures } from "../texture_utils";
 import { Folder, FolderOpen, Tag, ChevronDown, ChevronRight, Search, Box, Eye, EyeOff, Radio, Activity, Shield, Flame, Palette, Crosshair, Plus, Trash2, AlertTriangle, Info , FlipVertical, Download, Upload, Wand2, Pencil, ChevronsDownUp, ChevronsUpDown } from "lucide-react";
 import { copySubtree, copyAssembly, removeSubtree, pasteSubtree, JointSubtreeClip } from "../node_clipboard";
 import {
@@ -170,9 +170,12 @@ export const HierarchyTree: React.FC<HierarchyTreeProps> = ({
   const handleAutoFixTextures = () => {
     if (!model) return;
     
-    let updatedTextures = [...model.textures];
-    let updatedMaterials = (model.materials || []).map(m => ({ ...m, texture_maps: [...(m.texture_maps || [])] }));
-    let renameCount = 0;
+    // First drop PSD layer selectors ("J5_EXPORT[5]") so DIFF/GLOW layers of
+    // one export end up in the same texture group.
+    const normalized = normalizeLayerSelectorTextures(model.textures, model.materials || []);
+    let updatedTextures = [...normalized.textures];
+    let updatedMaterials = normalized.materials.map(m => ({ ...m, texture_maps: [...(m.texture_maps || [])] }));
+    let renameCount = normalized.renamed;
     
     // Create a mapping of old texture names to their updated info
     for (let mIdx = 0; mIdx < updatedMaterials.length; mIdx++) {

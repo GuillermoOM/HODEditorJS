@@ -45,6 +45,10 @@ Save uses the current file path when available. Save As prompts for a destinatio
 
 Agents must not add save side effects to lower-level components unless routed through existing app callbacks.
 
+## Texture Name Normalization on Load
+
+`loadHODFile` runs `normalizeLayerSelectorTextures` (`src/texture_utils.ts`) on the parsed model. Textures named after a PSD layer selector with no role suffix (`J5_EXPORT[5]DXT5`) are renamed from the material slot that uses them (`ship` diffuse -> `J5_EXPORT_DIFFDXT5`, glow -> `J5_EXPORT_GLOWDXT5`) in both `textures` and every material's `texture_maps`, so `parseTextureGroups` shows one `J5_EXPORT` group. Textures bound to different slots or whose new name would collide are left alone. The load does not mark the model dirty. The Hierarchy "Auto-Fix" button runs the same function before its suffix pass.
+
 ## Collision Hull Handling
 
 `App.tsx` does not auto-create collision hulls on load. If a model has no `COLD` data, it remains absent until the user explicitly creates or edits collision data through the UI.
