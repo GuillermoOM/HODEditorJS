@@ -678,6 +678,20 @@ impl HODModel {
                     }
                 }
 
+                // The STAT binding (`mat.texture_maps` is in STAT slot order) is
+                // ground truth. Name matching only understands role suffixes, so
+                // textures named after a PSD layer ("J5_EXPORT[6]DXT5") match no
+                // slot but DIFF; without this fallback the GLOW binding of such a
+                // file was silently dropped on load (and then on save). Do NOT
+                // replace this with a bare name-based remap.
+                if canonical_thruster_maps.is_none() && best_match.is_empty() {
+                    if let Some(original) = mat.texture_maps.get(idx) {
+                        if !original.is_empty() && !mapped.contains(original) {
+                            best_match = original.clone();
+                        }
+                    }
+                }
+
                 mapped.push(best_match.clone());
 
                 if !best_match.is_empty() {
@@ -787,6 +801,42 @@ mod tests {
                 [0.0, 0.0, 0.0, 1.0],
             ],
         }
+    }
+
+    #[test]
+    fn auto_assign_keeps_stat_binding_for_unsuffixed_textures() {
+        // vgr_j5.hod: `ship` material binds $diffuse -> J5_EXPORT[5], $glow ->
+        // J5_EXPORT[6]; neither name carries a role suffix.
+        let tex = |name: &str| HODTexture {
+            name: name.to_string(),
+            width: 4,
+            height: 4,
+            format: "DXT5".to_string(),
+            png_preview: None,
+            png_data: None,
+            source_path: None,
+        };
+        let mut model = HODModel::new();
+        model.textures = vec![tex("J5_EXPORT[5]DXT5"), tex("J5_EXPORT[6]DXT5")];
+        model.materials = vec![HODMaterial {
+            name: "hw2Shader".to_string(),
+            shader_name: "ship".to_string(),
+            texture_maps: vec!["J5_EXPORT[5]DXT5".to_string(), "J5_EXPORT[6]DXT5".to_string()],
+            parameters: Vec::new(),
+            params: Vec::new(),
+        }];
+        model.auto_assign_and_resize_textures();
+        assert_eq!(
+            model.materials[0].texture_maps,
+            vec![
+                "J5_EXPORT[5]DXT5".to_string(),
+                "J5_EXPORT[6]DXT5".to_string(),
+                String::new(),
+                String::new(),
+                String::new()
+            ]
+        );
+        assert_eq!(model.textures.len(), 2);
     }
 
     #[test]

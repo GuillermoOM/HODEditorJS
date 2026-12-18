@@ -83,6 +83,15 @@ Test hod: `ter_zephyrus`
 ## Test Runs
 
 ---
+SHA: see git log (texture-binding fix after `1f8351e`)
+Timestamp: `17/12/2026`
+Test hod: `testing/vgr_j5.hod`
+
+**Goal**: `hw2Shader` keeps both `$diffuse` and `$glow` bindings on load and the two PSD-layer textures group as `J5_EXPORT` (`_DIFF` + `_GLOW`).
+
+Headless (parse + `auto_assign_and_resize_textures` + frontend normalizer): maps `[J5_EXPORT_DIFFDXT5, J5_EXPORT_GLOWDXT5]`, one group - [x] PASS. Editor UI group list, save/re-load and in-game: NOT run (user to confirm).
+
+---
 SHA: `818776e` + uncommitted trailing-garbage fix (see git log for the fix commit)
 Timestamp: `17/12/2026`
 Test hod: `testing/vgr_j5.hod`
