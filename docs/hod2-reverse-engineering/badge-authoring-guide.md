@@ -40,9 +40,16 @@ proven; items under *Unverified* were not checked at all.
    The engine only reads UV1 from `0x579`; in a `0x578` (1400) mesh it sets `uv1 = uv0`
    (`hwrm-modern/src/FileIO/HodMesh.cpp:311`), so the emblem is wrong.
 6. **Every LOD** that should show the badge (as retail does). *Inferred:* a missing LOD was not tested.
-7. **Paint under the quad.** The emblem is composited into the team paint layer, so `_TEAM` should mark the
-   area under the quad as paint (R/G below 255 there). *Inferred* from `ship.frag` (`isPaint *= 1 - badge.a`);
-   no counterexample was rendered.
+7. **A light area of the hull DIFF texture under the quad (confirmed in game 2026-12-19).** The emblem colour is NOT
+   the player's badge image on its own: `sob_ship.frag` (`SOB_BADGE`) multiplies it by the luminance `L` of the hull
+   diffuse at UV0 under the patch: `emblem = mix(clamp(3L - 0.5, 0, 1) * badgeRGB, 1, clamp(2L - 1, 0, 1))` with the
+   default paint style (scale 3, offset 0.5). `L >= 0.5` gives the full player colour (a white emblem stays white, and
+   bright texels push it toward white), `L ~ 0.2` gives about 10% (looks black), `L < 0.17` is pure black. A badge
+   placed over dark hull texture shows a dark, correctly shaped and lit but black emblem. Retail plates measure about
+   `L` 0.45 and 0.75-0.95 emblem brightness; paint a light panel under the patch's UV0 area. `add_badge` measures this
+   and warns below 0.6. (The final `mix(paint, d_lo, badge.a)` is **not** masked by `$team`, so `_TEAM` does not decide
+   where the emblem shows; the earlier "only where `$team` marks paint" note was wrong. `isPaint *= 1 - badge.a` only
+   affects the specular/peak terms.)
 
 ## What not to do
 

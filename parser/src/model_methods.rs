@@ -702,7 +702,8 @@ impl HODModel {
 
             // `badge` is the ship shader plus a decal pass: the badge image
             // comes from the player's team colour at runtime, never from the
-            // HOD, and the decal is only blended where $team marks paint. It
+            // HOD; its colour is also scaled by the hull diffuse luminance under
+            // the patch (see badge.rs `badge_emblem_brightness`). It
             // needs the full ship slot set; trimming it to $diffuse made every
             // saved badge invisible in game. Keep these aligned with
             // `shader_slot_table` (serialize.rs) and `SHADER_SLOTS`

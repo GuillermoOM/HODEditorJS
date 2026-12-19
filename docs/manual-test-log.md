@@ -89,7 +89,8 @@ Test hod: `ter_zephyrus`
 - Click opens the dialog; Cancel/Esc keeps the footprint; Esc again leaves the tool: [ ] NOT RUN (user)
 - Add badge: new `Badge<n>_MAT` material (shader `badge`, same 4 textures as the hull) selected, hull shows a hole filled by the patch (wireframe), nothing visibly cracked; Ctrl+Z restores the original in one step: [ ] NOT RUN (user)
 - Save as HOD 2.0, reload in the editor: badge material/part still there: [ ] NOT RUN (user)
-- In game (HWRM): the player emblem shows on the new badge; check its orientation (O1), that nothing z-fights (O3) and that the hull around the patch has no visible seam: [ ] NOT RUN (user)
+- In game (HWRM), 2026-12-19 first run (user): patch position and lighting correct, emblem BLACK because the hull diffuse under the patch was dark (shader multiplies the emblem by the diffuse luminance): [x] explained, see PROGRESS.md; fix = light area in the diffuse under the patch, the tool now warns
+- In game (HWRM) re-test with a light area under the patch: emblem shows in the player's colour, orientation correct (O1), nothing z-fights (O3), no visible seam around the patch: [ ] NOT RUN (user)
 
 ## 2026-12-18 - HW2 Classic load + _TEAM generation from alpha (SHA 527b7df + uncommitted)
 - Automated: 562/562 HW2C HODs parse (throwaway example); `cargo test --lib` 55 passed incl. `team_texture_from_classic_alpha_masks`; `npm run build`; `cargo check` of `src-tauri`; `hgn_scout` classic -> generate -> `generate_v2_from_model` -> reparse keeps `$diffuse/$glow/$team` on both ship materials. Diffuse alpha verified equal to an independent DXT5 decode.

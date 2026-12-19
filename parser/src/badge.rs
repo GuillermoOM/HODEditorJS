@@ -43,8 +43,20 @@ fn default_true() -> bool {
     true
 }
 
+/// How bright a white player emblem will render on a badge patch (see `HODModel::badge_emblem_brightness`).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+pub struct EmblemBrightness {
+    /// Mean luminance (0..1) of the host DIFF texture under the patch.
+    pub mean_luma: f32,
+    /// Mean brightness (0..1) a pure white emblem gets from `sob_ship.frag`; 1 = full colour.
+    pub mean_emblem: f32,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct BadgeReport {
+    /// Emblem brightness over the host-LOD patch; `None` when the host diffuse texture has no pixel data.
+    #[serde(default)]
+    pub emblem: Option<EmblemBrightness>,
     /// Index of the badge material created for the host LOD.
     pub material_index: usize,
     /// (lod, hull triangles clipped, patch triangles created)
@@ -561,6 +573,17 @@ impl HODModel {
                 Ok(r) => {
                     if n == 0 {
                         report.material_index = badge_mat;
+                        let last = work.meshes[mi].parts.len() - 1;
+                        report.emblem = work.badge_emblem_brightness(mi, last);
+                        if let Some(e) = report.emblem {
+                            if e.mean_emblem < EMBLEM_WARN_BELOW {
+                                report.warnings.push(format!(
+                                    "the host diffuse texture is dark under the badge (mean luminance {:.2}): a white player emblem will render at about {:.0}% brightness in game. The emblem is lit by the hull texture; retail badges sit on a light plate (luminance >= 0.5). Paint a light area there or move the badge.",
+                                    e.mean_luma,
+                                    e.mean_emblem * 100.0
+                                ));
+                            }
+                        }
                     }
                     report.per_lod.push((lod, r.clipped, r.patch_tris));
                     report.warnings.extend(r.warnings.into_iter().map(|w| if n == 0 { w } else { format!("LOD {}: {}", lod, w) }));
@@ -832,6 +855,76 @@ impl HODModel {
     }
 }
 
+/// Emblem brightness below which `add_badge` warns (a white emblem is drawn at less than this share of full colour).
+/// Retail badge plates measure about 0.45 luminance / 0.75-0.95 emblem brightness (hgn_* ships), so 0.6 only flags clearly dark spots.
+const EMBLEM_WARN_BELOW: f32 = 0.6;
+
+impl HODModel {
+    /// Estimate the colour a pure white player emblem gets on a badge part, by sampling the DIFF texture
+    /// (`texture_maps[0]`) of the part's material at its UV0, exactly as the retail `sob_ship.frag` does:
+    /// `emblem = mix(clamp(L*3 - 0.5, 0, 1) * badge, 1, clamp(L*2 - 1, 0, 1))` with `L` the diffuse luminance
+    /// (default paint style: scale 3, offset 0.5). A light plate under the patch gives a full white emblem; a dark
+    /// texture area turns it dark/black. Returns `None` without pixel data or UV0.
+    pub fn badge_emblem_brightness(&self, mesh: usize, part: usize) -> Option<EmblemBrightness> {
+        self.badge_emblem_brightness_with(mesh, part, false)
+    }
+
+    pub(crate) fn badge_emblem_brightness_with(&self, mesh: usize, part: usize, flip_v: bool) -> Option<EmblemBrightness> {
+        use crate::texture_codec::{decode_texture_png_rgba, texture_name_key};
+        let p = self.meshes.get(mesh)?.parts.get(part)?;
+        let mat = self.materials.get(p.material_index)?;
+        let key = texture_name_key(mat.texture_maps.first()?);
+        let tex = self.textures.iter().find(|t| texture_name_key(&t.name) == key)?;
+        let (px, w, h) = decode_texture_png_rgba(tex).ok()??;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let sample = |u: f32, v: f32| -> f64 {
+            let (u, v) = (u - u.floor(), v - v.floor());
+            let x = ((u * w as f32) as u32).min(w - 1);
+            // Row 0 of the decoded image is the top; v = 1 is the top row (three.js flipY = true), so v is inverted.
+            let vv = if flip_v { v } else { 1.0 - v };
+            let y = ((vv * h as f32) as u32).min(h - 1);
+            let i = ((y * w + x) * 4) as usize;
+            (0.299 * px[i] as f64 + 0.587 * px[i + 1] as f64 + 0.114 * px[i + 2] as f64) / 255.0
+        };
+        const N: usize = 12;
+        let (mut luma_sum, mut emblem_sum, mut weight_sum) = (0.0f64, 0.0f64, 0.0f64);
+        for t in p.indices.chunks(3) {
+            if t.len() < 3 {
+                continue;
+            }
+            let uv = |i: u16| p.vertices.get(i as usize).and_then(|v| v.uv.as_ref()).map(|u| (u.u as f64, u.v as f64));
+            let (Some(a), Some(b), Some(c)) = (uv(t[0]), uv(t[1]), uv(t[2])) else { return None };
+            let area = ((b.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (b.1 - a.1)).abs() / 2.0;
+            if area <= 0.0 {
+                continue;
+            }
+            let (mut l, mut e, mut n) = (0.0, 0.0, 0.0);
+            for i in 0..=N {
+                for j in 0..=(N - i) {
+                    let (s, r) = ((i as f64 + 0.33) / (N as f64 + 1.0), (j as f64 + 0.33) / (N as f64 + 1.0));
+                    let (s, r) = if s + r > 1.0 { (1.0 - s, 1.0 - r) } else { (s, r) };
+                    let (u, v) = (a.0 + s * (b.0 - a.0) + r * (c.0 - a.0), a.1 + s * (b.1 - a.1) + r * (c.1 - a.1));
+                    let lum = sample(u as f32, v as f32);
+                    let lo = (lum * 3.0 - 0.5).clamp(0.0, 1.0);
+                    let hi = (lum * 2.0 - 1.0).clamp(0.0, 1.0);
+                    l += lum;
+                    e += lo * (1.0 - hi) + hi;
+                    n += 1.0;
+                }
+            }
+            luma_sum += area * l / n;
+            emblem_sum += area * e / n;
+            weight_sum += area;
+        }
+        if weight_sum <= 0.0 {
+            return None;
+        }
+        Some(EmblemBrightness { mean_luma: (luma_sum / weight_sum) as f32, mean_emblem: (emblem_sum / weight_sum) as f32 })
+    }
+}
+
 /// The `ship`-shader material with the most vertices in mesh `mi`.
 fn dominant_ship_material(model: &HODModel, mi: usize) -> Option<usize> {
     let mut counts: Vec<(usize, usize)> = Vec::new();
@@ -1088,5 +1181,47 @@ mod tests {
         let patch_area = area(&model.meshes[1].parts[1]);
         assert!((patch_area - 16.0).abs() < 1e-3, "{}", patch_area);
         assert_eq!(model.materials.iter().filter(|m| m.shader_name == "badge").count(), 1);
+    }
+
+    fn solid_texture(name: &str, rows: &[[u8; 3]]) -> HODTexture {
+        // 4 pixels wide, one row per entry (top first), as the decoded PNG.
+        let mut px = Vec::new();
+        for row in rows {
+            for _ in 0..4 {
+                px.extend_from_slice(&[row[0], row[1], row[2], 255]);
+            }
+        }
+        let b64 = crate::texture_codec::encode_b64_png_thumbnail(&px, 4, rows.len() as u32, 8192).unwrap();
+        HODTexture { name: name.to_string(), width: 4, height: rows.len() as u32, format: "DXT1".to_string(), png_preview: None, png_data: Some(b64), source_path: None }
+    }
+
+    #[test]
+    fn dark_hull_texture_under_the_badge_warns_and_light_does_not() {
+        for (grey, expect_warning) in [(20u8, true), (240u8, false)] {
+            let mut model = model_with(vec![grid(20, |_| 0.0, None, false)]);
+            model.textures = vec![solid_texture("D", &[[grey, grey, grey]; 4])];
+            let rep = model.add_badge(&spec([10.0, 10.0, 0.0], [0.0, 1.0, 0.0], 4.0)).unwrap();
+            let e = rep.emblem.expect("brightness is measured when the diffuse has pixels");
+            assert_eq!(rep.warnings.iter().any(|w| w.contains("dark under the badge")), expect_warning, "{:?}", rep);
+            if expect_warning {
+                assert!(e.mean_emblem < 0.1, "{:?}", e);
+            } else {
+                assert!(e.mean_emblem > 0.99, "{:?}", e);
+            }
+        }
+    }
+
+    #[test]
+    fn emblem_sampling_uses_v_up_like_the_viewport() {
+        // Texture: top half white, bottom half black. v = 1 is the TOP row (three.js flipY).
+        let rows = [[255u8, 255, 255], [255, 255, 255], [0, 0, 0], [0, 0, 0]];
+        // Hull uv.v = y / 20: a patch at y ~ 16 samples v ~ 0.8 (top = white), at y ~ 4 samples v ~ 0.2 (bottom = black).
+        for (y, bright) in [(16.0f32, true), (4.0f32, false)] {
+            let mut model = model_with(vec![grid(20, |_| 0.0, None, false)]);
+            model.textures = vec![solid_texture("D", &rows)];
+            let rep = model.add_badge(&spec([10.0, y, 0.0], [0.0, 1.0, 0.0], 2.0)).unwrap();
+            let e = rep.emblem.unwrap();
+            assert_eq!(e.mean_emblem > 0.9, bright, "y = {} -> {:?}", y, e);
+        }
     }
 }

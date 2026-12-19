@@ -162,9 +162,13 @@ Mirror the footprint across X = 0 (`center.x`, `up.x`, `normal.x` negated), run 
 UV1 handedness is recomputed from the mirrored `right`/`up`, not copied). Only offered when the host mesh is roughly X-symmetric
 (bounding box centre |x| below a small fraction of the half-width).
 
-## 8. `_TEAM` paint check (advisory)
-On confirm, sample the host `$team` texture (R and G) over the patch's UV0 triangles. If less than ~90% of the area is paint
-(R or G below 255), warn: "the emblem will only show where `_TEAM` marks paint". The tool never edits the texture.
+## 8. Emblem brightness check (advisory) - IMPLEMENTED 2026-12-19, replaces the planned `_TEAM` paint check
+The original plan (warn when `_TEAM` does not mark paint under the patch) rested on a wrong reading of `sob_ship.frag`: the badge
+mix is not masked by `$team`. The real dependency, found when the first in-game test showed a black emblem, is the **luminance of
+the host DIFF texture under the patch** (see the guide, requirement 7). `HODModel::badge_emblem_brightness` samples the diffuse at
+the patch's UV0 (row = 1 - v, nearest, area weighted) and computes the brightness a pure white emblem gets from the shader formula;
+`add_badge` puts it in `BadgeReport.emblem` and warns when it is below 0.6 (retail measures 0.44-0.96 per ship). The tool never edits
+the texture. Possible later improvement: show the number in the confirm dialog before applying (needs a dry run).
 
 ## 9. Viewport implementation notes
 * **There is no Raycaster in `Viewport.tsx` today** (picking elsewhere is screen-space distance tests). The tool adds one, limited
@@ -217,7 +221,7 @@ visible, right way up, no gap or crack at the seam; every LOD shows it.
 ## 13. Implementation phases
 1. **P1 core:** `add_badge` for LOD0, hole cut, UV1, material, tests 1-5 and 7. No UI (callable from a test bin).
 2. **P2 viewport tool:** raycast + preview + wheel/shift+wheel, confirm dialog, Tauri command, one undo step.
-3. **P3 extras:** all LODs, mirror, `_TEAM` paint check, remaining tests.
+3. **P3 extras:** all LODs (done in P1), mirror, ~~`_TEAM` paint check~~ (replaced by the emblem brightness check, done), remaining tests.
 4. **P4 in-game verification** and fixing O1/O2; then move the UX description into `ui-source-of-truth/` and update the guide's support matrix.
 
 ## 14. Implementation notes (Phase 1, what the code actually does)
@@ -225,7 +229,7 @@ visible, right way up, no gap or crack at the seam; every LOD shows it.
 `HODModel::add_badge(&BadgeSpec) -> Result<BadgeReport, String>` in `parser/src/badge.rs` (re-exported from `hod.rs`). It works on a
 clone and only replaces the model on success, so any error leaves the model untouched. Differences from / additions to sections 6.x:
 
-* **Not implemented yet:** `mirror_x` (returns an error), the `_TEAM` paint check, the Tauri command, every UI piece.
+* **Not implemented yet:** `mirror_x` (returns an error). (Tauri command and UI came with Phase 2; the `_TEAM` paint check was replaced by the emblem brightness check, section 8.)
 * **Frame:** `normal` is normalised, `up` is orthogonalised against it, `right = up x normal`; the footprint is transformed into each
   mesh's local space through its parent joint chain (affine inverse of the row-vector matrices, identity when the joint is missing).
 * **Selection:** host-material triangles whose face normal is within ~80 deg of the hit normal, whose nearest vertex is within `size`
