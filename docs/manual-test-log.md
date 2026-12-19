@@ -82,6 +82,15 @@ Test hod: `ter_zephyrus`
 
 ## Test Runs
 
+## 2026-12-19 - Badge tool (Phase 1 core + Phase 2 viewport tool)
+- Automated: `cargo test --lib` 65 passed (7 `badge::tests`); `npx tsc --noEmit`, `npm run build`; `cargo check` of `src-tauri` (in `mesa-dev`); headless node run (three.js `Raycaster` + `DecalGeometry` + the Rust core on `hgn_scout`): decal area == patch area and decal UV == UV1 in 12/12 accepted placements; real-ship probe on `hgn_battlecruiser`/`hgn_destroyer`: hull surface area identical before/after on every LOD, save + reload keeps the `badge` material, mask `0x601B`, UV1. `verify_lossless` not run (serializer/parser/compiler untouched).
+- In app (user): load a HWRM ship, Viewport Layers panel > Tools > "Badge tool": hovering the hull shows a cyan square with an up-arrow; red over a non-`ship` surface or an existing badge: [ ] NOT RUN (user)
+- Wheel rotates the footprint, Shift+wheel scales it, Ctrl+wheel still zooms the camera, right-drag still orbits; the page does not scroll/zoom while over the viewport: [ ] NOT RUN (user)
+- Click opens the dialog; Cancel/Esc keeps the footprint; Esc again leaves the tool: [ ] NOT RUN (user)
+- Add badge: new `Badge<n>_MAT` material (shader `badge`, same 4 textures as the hull) selected, hull shows a hole filled by the patch (wireframe), nothing visibly cracked; Ctrl+Z restores the original in one step: [ ] NOT RUN (user)
+- Save as HOD 2.0, reload in the editor: badge material/part still there: [ ] NOT RUN (user)
+- In game (HWRM): the player emblem shows on the new badge; check its orientation (O1), that nothing z-fights (O3) and that the hull around the patch has no visible seam: [ ] NOT RUN (user)
+
 ## 2026-12-18 - HW2 Classic load + _TEAM generation from alpha (SHA 527b7df + uncommitted)
 - Automated: 562/562 HW2C HODs parse (throwaway example); `cargo test --lib` 55 passed incl. `team_texture_from_classic_alpha_masks`; `npm run build`; `cargo check` of `src-tauri`; `hgn_scout` classic -> generate -> `generate_v2_from_model` -> reparse keeps `$diffuse/$glow/$team` on both ship materials. Diffuse alpha verified equal to an independent DXT5 decode.
 - In app (user): open an HW2C HOD (e.g. `HW2C/ship/hgn_scout/hgn_scout.hod`), select the `H_Scout_Skin` material, click "Generate _TEAM from diffuse/glow alpha": a `H_Scout_Skin_TEAM` texture appears and is bound to the Team slot; viewport team preview paints the same areas as the classic ship: [ ] NOT RUN (user)

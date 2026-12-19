@@ -14,6 +14,18 @@ import {
   type EngineTrailPreviewSettings,
   type TrailNozzle,
 } from "../engine_trail";
+import { DecalGeometry } from "three/examples/jsm/geometries/DecalGeometry.js";
+import {
+  BADGE_ROTATE_FINE_STEP_DEG,
+  BADGE_ROTATE_STEP_DEG,
+  BADGE_SCALE_STEP,
+  badgeEuler,
+  badgeUp,
+  footprintSubset,
+  makeFootprintTexture,
+  worldPositions,
+  type BadgePlacement,
+} from "../badge_tool";
 import { SHAPE_POINT_PREFIX, refreshShapeGroupGeometry, setShapePointHighlight } from "../engine_shape_handles";
 
 // HOD Types matching Rust backend
@@ -258,6 +270,12 @@ interface ViewportProps {
   selectedShapePoint?: { shape: string; index: number } | null;
   onSelectShapePoint?: (sel: { shape: string; index: number } | null) => void;
   onShapePointChange?: (shapeName: string, index: number, pos: Vector3D) => void;
+  /**
+   * Badge tool (docs/hod2-reverse-engineering/badge-tool-design-spec.md). While `active` the cursor projects a
+   * footprint on the hull, the wheel rotates / (Shift) scales it and a click calls `onPlace`; `frozen` = the
+   * confirm dialog is open (input ignored, footprint kept).
+   */
+  badgeTool?: { active: boolean; frozen: boolean; onPlace: (p: BadgePlacement) => void };
 }
 
 export const Viewport: React.FC<ViewportProps> = ({
@@ -288,6 +306,7 @@ export const Viewport: React.FC<ViewportProps> = ({
   selectedShapePoint,
   onSelectShapePoint,
   onShapePointChange,
+  badgeTool,
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const transformControlsRef = useRef<TransformControls | null>(null);
@@ -298,6 +317,10 @@ export const Viewport: React.FC<ViewportProps> = ({
   const markersGroupRef = useRef<THREE.Group | null>(null);
   const jointsGroupRef = useRef<THREE.Group | null>(null);
   const meshesGroupRef = useRef<THREE.Group | null>(null);
+  const badgeToolRef = useRef(badgeTool);
+  badgeToolRef.current = badgeTool;
+  const badgeHudRef = useRef<{ size: number; angle: number; reason: string | null; host: string | null }>({ size: 0, angle: 0, reason: null, host: null });
+  const [badgeHud, setBadgeHud] = useState(badgeHudRef.current);
   
   const navLightsGroupRef = useRef<THREE.Group | null>(null);
   const collisionGroupRef = useRef<THREE.Group | null>(null);
@@ -1024,6 +1047,7 @@ export const Viewport: React.FC<ViewportProps> = ({
       const onPickUp = (e: PointerEvent) => {
         const start = pickDown;
         pickDown = null;
+        if (badgeToolRef.current?.active) return; // the badge tool owns left clicks
         if (!start || e.button !== 0) return;
         if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 4) return;
         if (transformControls.dragging || (transformControls as any).axis) return;
@@ -1599,7 +1623,7 @@ export const Viewport: React.FC<ViewportProps> = ({
       let hasValidBounds = false;
 
       // 1. Render ship meshes
-      model.meshes.forEach((mesh) => {
+      model.meshes.forEach((mesh, meshIndex) => {
         const isVisible = isKeyVisible(`${mesh.name}_lod_${mesh.lod}`);
 
         mesh.parts.forEach((part, index) => {
@@ -1928,6 +1952,9 @@ export const Viewport: React.FC<ViewportProps> = ({
           threeMesh.name = `${mesh.name}_part_${index}`;
           threeMesh.visible = isVisible;
           threeMesh.userData.visKey = `${mesh.name}_lod_${mesh.lod}`;
+          // Used by the badge tool to map a raycast hit back to model.meshes[meshIndex].parts[partIndex].
+          threeMesh.userData.meshIndex = meshIndex;
+          threeMesh.userData.partIndex = index;
 
           const parentName = mesh.parent_name || "Root";
           const jointMatrix = getJointGlobalMatrix(parentName);
@@ -2949,6 +2976,208 @@ export const Viewport: React.FC<ViewportProps> = ({
     }
   }, [selectedNode, model, visibleMeshes, selectedShapePoint]);
 
+  // ── Badge tool: hover projects the footprint, wheel rotates, Shift+wheel scales, click places ──
+  const badgeActive = !!badgeTool?.active;
+  useEffect(() => {
+    if (!badgeActive) return;
+    const renderer = rendererRef.current;
+    const camera = cameraRef.current;
+    const scene = sceneRef.current;
+    if (!renderer || !camera || !scene) return;
+    const dom = renderer.domElement;
+    const transform = transformControlsRef.current;
+    const prevEnabled = transform?.enabled;
+    if (transform) transform.enabled = false;
+
+    const raycaster = new THREE.Raycaster();
+    const ndc = new THREE.Vector2();
+    const texture = makeFootprintTexture();
+    const decalMat = new THREE.MeshBasicMaterial({
+      map: texture,
+      transparent: true,
+      depthTest: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+      side: THREE.DoubleSide,
+      color: new THREE.Color("#19e0ff"),
+    });
+    let decal: THREE.Mesh | null = null;
+    const worldCache = new Map<string, Float32Array>();
+
+    const box = new THREE.Box3().setFromObject(meshesGroupRef.current ?? new THREE.Group());
+    const extent = box.isEmpty() ? 100 : Math.max(...box.getSize(new THREE.Vector3()).toArray());
+    const minSize = Math.max(extent * 0.004, 0.05);
+    const maxSize = Math.max(extent * 0.5, minSize * 2);
+    let size = Math.min(Math.max(extent * 0.04, minSize), maxSize);
+    let angle = 0; // radians about the surface normal
+    let hover: { mesh: THREE.Mesh; point: THREE.Vector3; normal: THREE.Vector3; face: number } | null = null;
+    let raf = 0;
+    let down: { x: number; y: number } | null = null;
+
+    const publish = (reason: string | null, host: string | null) => {
+      const next = { size, angle: ((angle * 180) / Math.PI) % 360, reason, host };
+      badgeHudRef.current = next;
+      setBadgeHud(next);
+    };
+
+    const clearDecal = () => {
+      if (decal) {
+        scene.remove(decal);
+        decal.geometry.dispose();
+        decal = null;
+      }
+    };
+
+    // Current pose + validity, shared by the preview and the click.
+    let pose: { placement: BadgePlacement; valid: boolean } | null = null;
+
+    const refresh = () => {
+      raf = 0;
+      if (badgeToolRef.current?.frozen) return;
+      const curModel = modelRef.current;
+      if (!hover || !curModel) {
+        clearDecal();
+        pose = null;
+        publish(null, null);
+        return;
+      }
+      const meshIndex = hover.mesh.userData.meshIndex as number;
+      const partIndex = hover.mesh.userData.partIndex as number;
+      const hMesh = curModel.meshes[meshIndex];
+      const part = hMesh?.parts[partIndex];
+      const mat = part ? curModel.materials[part.material_index] : undefined;
+      let reason: string | null = null;
+      if (!mat) reason = "No material under the cursor";
+      else if (mat.shader_name.toLowerCase().includes("badge")) reason = "This surface is already a badge";
+      else if (mat.shader_name.toLowerCase() !== "ship") reason = `Host material '${mat.name}' uses shader '${mat.shader_name}' (needs 'ship')`;
+      const up = badgeUp(hover.normal, angle);
+      const n = hover.normal;
+      const label = `${hMesh?.name ?? "?"} (LOD ${hMesh?.lod ?? "?"}) / ${mat?.name ?? "?"}`;
+      pose = {
+        valid: !reason,
+        placement: {
+          center: [hover.point.x, hover.point.y, hover.point.z],
+          normal: [n.x, n.y, n.z],
+          up: [up.x, up.y, up.z],
+          size,
+          host_mesh: meshIndex,
+          host_material: part ? part.material_index : 0,
+          host_label: label,
+        },
+      };
+      decalMat.color.set(reason ? "#ff4040" : "#19e0ff");
+      clearDecal();
+      hover.mesh.updateMatrixWorld(true);
+      let world = worldCache.get(hover.mesh.uuid);
+      if (!world) {
+        world = worldPositions(hover.mesh);
+        worldCache.set(hover.mesh.uuid, world);
+      }
+      // Project only onto the triangles the Rust cut would take (see footprintSubset); the box is 2 * size deep like
+      // the Rust depth limit.
+      const subset = footprintSubset(hover.mesh, world, hover.point, n, size, hover.face);
+      if (!subset) {
+        clearDecal();
+        pose = null;
+        publish("No hull surface under the footprint", label);
+        return;
+      }
+      const proxy = new THREE.Mesh(subset);
+      proxy.matrixWorld.copy(hover.mesh.matrixWorld);
+      const geo = new DecalGeometry(proxy, hover.point, badgeEuler(n, up), new THREE.Vector3(size, size, size * 2));
+      subset.dispose();
+      decal = new THREE.Mesh(geo, decalMat);
+      decal.renderOrder = 10;
+      decal.frustumCulled = false;
+      scene.add(decal);
+      publish(reason, label);
+    };
+    const schedule = () => {
+      if (!raf) raf = requestAnimationFrame(refresh);
+    };
+
+    const pick = (e: PointerEvent | MouseEvent) => {
+      const rect = dom.getBoundingClientRect();
+      ndc.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+      raycaster.setFromCamera(ndc, camera);
+      const group = meshesGroupRef.current;
+      hover = null;
+      if (!group || !group.visible) return;
+      const candidates = group.children.filter((c): c is THREE.Mesh => (c as THREE.Mesh).isMesh && c.visible && c.userData.meshIndex !== undefined);
+      for (const hit of raycaster.intersectObjects(candidates, false)) {
+        if (!hit.face) continue;
+        const nrm = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+        if (nrm.dot(raycaster.ray.direction) > 0) continue; // back face: look through to the front one
+        hover = { mesh: hit.object as THREE.Mesh, point: hit.point.clone(), normal: nrm, face: hit.faceIndex ?? 0 };
+        return;
+      }
+    };
+
+    const onMove = (e: PointerEvent) => {
+      if (badgeToolRef.current?.frozen) return;
+      if (e.buttons !== 0) return; // orbiting/panning
+      pick(e);
+      schedule();
+    };
+    const onLeave = () => {
+      if (badgeToolRef.current?.frozen) return;
+      hover = null;
+      schedule();
+    };
+    const onDown = (e: PointerEvent) => {
+      down = e.button === 0 ? { x: e.clientX, y: e.clientY } : null;
+    };
+    const onUp = (e: PointerEvent) => {
+      const start = down;
+      down = null;
+      if (!start || e.button !== 0 || badgeToolRef.current?.frozen) return;
+      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 4) return;
+      pick(e);
+      refresh();
+      if (pose && pose.valid) badgeToolRef.current?.onPlace(pose.placement);
+    };
+    // Capture phase on the parent so OrbitControls (listening on the canvas) never sees the wheel.
+    // Ctrl+wheel is left alone: it stays the camera zoom.
+    const onWheel = (e: WheelEvent) => {
+      if (badgeToolRef.current?.frozen || e.ctrlKey || e.metaKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const d = e.deltaY || e.deltaX; // some platforms move Shift+wheel onto deltaX
+      if (!d) return;
+      const dir = d < 0 ? 1 : -1;
+      if (e.shiftKey) {
+        size = Math.min(maxSize, Math.max(minSize, size * (dir > 0 ? BADGE_SCALE_STEP : 1 / BADGE_SCALE_STEP)));
+      } else {
+        const step = e.altKey ? BADGE_ROTATE_FINE_STEP_DEG : BADGE_ROTATE_STEP_DEG;
+        angle += (dir * step * Math.PI) / 180;
+      }
+      schedule();
+    };
+
+    const wheelTarget = dom.parentElement ?? dom;
+    dom.addEventListener("pointermove", onMove);
+    dom.addEventListener("pointerleave", onLeave);
+    dom.addEventListener("pointerdown", onDown);
+    dom.addEventListener("pointerup", onUp);
+    wheelTarget.addEventListener("wheel", onWheel, { capture: true, passive: false });
+    publish(null, null);
+
+    return () => {
+      dom.removeEventListener("pointermove", onMove);
+      dom.removeEventListener("pointerleave", onLeave);
+      dom.removeEventListener("pointerdown", onDown);
+      dom.removeEventListener("pointerup", onUp);
+      wheelTarget.removeEventListener("wheel", onWheel, { capture: true } as EventListenerOptions);
+      if (raf) cancelAnimationFrame(raf);
+      clearDecal();
+      decalMat.dispose();
+      texture.dispose();
+      if (transform && prevEnabled !== undefined) transform.enabled = prevEnabled;
+    };
+  }, [badgeActive]);
+
   return (
     <div className="viewport-container" style={{ position: "relative" }}>
       {/* ── Three.js exclusive container ── */}
@@ -2995,6 +3224,41 @@ export const Viewport: React.FC<ViewportProps> = ({
           Global
         </button>
       </div>
+
+      {badgeTool?.active && (
+        <div
+          style={{
+            position: "absolute",
+            bottom: "14px",
+            left: "50%",
+            transform: "translateX(-50%)",
+            background: "rgba(8, 14, 24, 0.88)",
+            border: `1px solid ${badgeHud.reason ? "rgba(255,64,64,0.6)" : "rgba(25,224,255,0.5)"}`,
+            borderRadius: "6px",
+            padding: "6px 12px",
+            zIndex: 10,
+            fontSize: "11px",
+            color: "var(--text-primary)",
+            pointerEvents: "none",
+            textAlign: "center",
+            lineHeight: 1.5,
+          }}
+        >
+          <div style={{ fontWeight: 600, color: "var(--accent-cyan)", letterSpacing: "0.06em", textTransform: "uppercase", fontSize: "10px" }}>
+            Badge tool
+          </div>
+          <div>
+            {badgeTool.frozen
+              ? "Confirm the badge in the dialog"
+              : "Hover the hull · Scroll: rotate (Alt = fine) · Shift+Scroll: scale · Ctrl+Scroll: zoom · Click: place · Esc: exit"}
+          </div>
+          {!badgeTool.frozen && (
+            <div style={{ fontFamily: "var(--font-mono)", color: badgeHud.reason ? "#ff6b6b" : "var(--text-muted)" }}>
+              {badgeHud.reason ?? (badgeHud.host ? `${badgeHud.host} · size ${badgeHud.size.toFixed(2)} · ${badgeHud.angle.toFixed(0)}°` : `size ${badgeHud.size.toFixed(2)}`)}
+            </div>
+          )}
+        </div>
+      )}
 
       {model && model.animations && model.animations.length > 0 && (
         <div

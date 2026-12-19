@@ -1,6 +1,6 @@
 # Badge tool: design spec
 
-**Status: PHASE 1 (Rust core `add_badge`, no UI) IMPLEMENTED 2026-12-19 in `parser/src/badge.rs`; the viewport tool, Tauri command, mirror and `_TEAM` paint check are NOT implemented (see section 13 and 'Implementation notes' at the end). The rest of this page is design for features that do not exist yet, not a description of current behaviour,
+**Status: PHASE 1 (Rust core `add_badge`, `parser/src/badge.rs`) and PHASE 2 (viewport tool, confirm dialog, Tauri command `add_badge`) IMPLEMENTED 2026-12-19; mirror, the `_TEAM` paint check and in-game verification are NOT done (see section 13 and 'Implementation notes' at the end). User-facing behaviour is described in `ui-source-of-truth/06-viewport-interactions.md` (Badge tool). The rest of this page is design for features that do not exist yet, not a description of current behaviour,
 so it is deliberately *not* in `docs/ui-source-of-truth/` (that folder must only describe what the code does today).
 When the tool is built, move the user-facing part into `ui-source-of-truth/` and keep this page as the rationale.
 
@@ -260,3 +260,11 @@ the new `badge` material and part with mask `0x601B` and UV1. On the battlecruis
 footprint": the simplified hull does not lie under the same footprint at that spot), on the destroyer all three LODs got a patch. The compiler
 saves the patch as an un-indexed triangle list (9 vertices for 3 triangles, retail uses 5); functionally equivalent.
 **Not verified in game:** emblem orientation (O1), part order (O2), z-fighting without the hole (O3).
+
+### 14.1 Phase 2 notes (viewport tool)
+* Code: `src/badge_tool.ts` (frame helpers, footprint texture, `footprintSubset`), `Viewport.tsx` (effect "Badge tool", HUD, `userData.meshIndex/partIndex`), `BadgeDialog.tsx`, `App.tsx` (state, button, `handleBadgeProceed`), `src-tauri/src/lib.rs` (`add_badge` command returning `{ model, report }`).
+* **Deviation from section 3.3:** no "result summary before applying" (a dry run would ship the whole model over IPC twice); the report is shown after applying only when it has warnings, and undo reverts it.
+* **Preview = cut.** `DecalGeometry` alone projects onto every triangle in its box (other hull layers, steep walls), which does not match what the core cuts. The preview therefore first reduces the mesh to the triangles the core would take (normal within ~80 degrees of the hit normal, a vertex within `size` of the footprint plane, connected to the hit triangle by shared positions) and projects the decal box `size x size x 2*size` onto those. Verified headlessly on `hgn_scout` (5 hit points x 3 rotations, node + three.js `Raycaster`/`DecalGeometry`, spec fed to the Rust core): decal area equals patch area to 2 decimals and the decal UV equals the patch UV1 at every decal vertex (error 0.0000) in all 12 placements that the core accepted, i.e. basis handedness, UV orientation and the rotation convention agree. Before the connectivity filter a second hull layer 1.9 units under the surface made the decal 1.4x larger than the cut.
+* Placement frame sent to the core: `center` = ray hit, `normal` = world face normal (winding), `up` = ship +Y projected on the surface then rotated about the normal by the wheel angle. The core refuses a footprint that overlaps an existing badge; the preview only flags hits on `badge`/non-`ship` materials.
+* **Not verified:** the DOM interaction itself (wheel capture, click vs orbit-drag threshold, dialog flow, loading overlay) was only type-checked and built; there was no browser in the dev environment to drive it. See `docs/manual-test-log.md` 2026-12-19 entry.
+

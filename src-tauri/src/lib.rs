@@ -843,6 +843,28 @@ fn convert_weapon_to_turret(
 }
 
 #[derive(serde::Serialize)]
+struct AddBadgeResult {
+    model: HODModel,
+    report: hwr_hod_parser::hod::BadgeReport,
+}
+
+/// Add a badge to the hull under a ship-space footprint (see `HODModel::add_badge` and
+/// `docs/hod2-reverse-engineering/badge-tool-design-spec.md`). All-or-nothing: on error the
+/// frontend keeps its own model untouched.
+#[tauri::command]
+fn add_badge(mut model: HODModel, spec: hwr_hod_parser::hod::BadgeSpec) -> Result<AddBadgeResult, String> {
+    let report = model.add_badge(&spec)?;
+    write_log(
+        "INFO",
+        &format!(
+            "Added badge '{}' (host mesh {}, material {}, size {}): per LOD {:?}, warnings {:?}",
+            spec.material_name, spec.host_mesh, spec.host_material, spec.size, report.per_lod, report.warnings
+        ),
+    );
+    Ok(AddBadgeResult { model, report })
+}
+
+#[derive(serde::Serialize)]
 struct TeamTextureResult {
     model: HODModel,
     generated: Vec<String>,
@@ -997,7 +1019,8 @@ pub fn run() {
             select_dae_file,
             convert_weapon_to_turret,
             auto_generate_collision_from_mesh,
-            generate_team_textures
+            generate_team_textures,
+            add_badge
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

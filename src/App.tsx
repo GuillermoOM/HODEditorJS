@@ -7,11 +7,13 @@ import { Inspector } from "./components/Inspector";
 import { AnimationDock } from "./components/AnimationDock";
 import { SetupWizard } from "./components/SetupWizard";
 import { SettingsModal } from "./components/SettingsModal";
+import { BadgeDialog } from "./components/BadgeDialog";
+import { nextBadgeMaterialName, type BadgePlacement } from "./badge_tool";
 import { updateDynamicShaderSlots, normalizeLayerSelectorTextures } from "./texture_utils";
 import * as THREE from "three";
 import { CoordinateSpace, matrixRotationToHodRadians, stripBoundsFromQuaternion } from "./transform_utils";
 import { DEFAULT_TRAIL_PREVIEW, engineShapePoints, withEngineShapePoints, type EngineTrailPreviewSettings } from "./engine_trail";
-import { Info, AlertTriangle, FolderOpen, FilePlus } from "lucide-react";
+import { Info, AlertTriangle, FolderOpen, FilePlus, Stamp } from "lucide-react";
 import "./App.css";
 
 /** Recursively sanitize all numeric values in the model:
@@ -49,6 +51,11 @@ function App() {
   const [coordinateSpace, setCoordinateSpace] = useState<CoordinateSpace>("local");
   const [isSaving] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  // Badge tool (docs/hod2-reverse-engineering/badge-tool-design-spec.md): tool toggle + the frozen footprint awaiting confirmation.
+  const [badgeToolActive, setBadgeToolActive] = useState(false);
+  const [badgePlacement, setBadgePlacement] = useState<BadgePlacement | null>(null);
+  const badgeStateRef = useRef({ active: false, placed: false });
+  badgeStateRef.current = { active: badgeToolActive, placed: !!badgePlacement };
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -164,6 +171,61 @@ function App() {
     setStatusMsg(`Redo (${futureRef.current.length} more)`);
   };
   const [statusMsg, setStatusMsg] = useState("System Ready");
+
+  // Leaving the model (close / new file / undo that rebuilds it) ends the badge tool and drops a pending footprint,
+  // whose mesh/material indices would otherwise point into a different model.
+  useEffect(() => {
+    if (!model) setBadgeToolActive(false);
+    setBadgePlacement(null);
+  }, [model]);
+
+  const handleBadgeProceed = (opts: { name: string; cutHole: boolean; allLods: boolean }) => {
+    const cur = modelRef.current;
+    const placement = badgePlacement;
+    if (!cur || !placement) return;
+    setIsLoading(true);
+    setStatusMsg("Adding badge...");
+    // TRAP COMMENT: Do not remove this setTimeout! Tauri IPC serializes the entire HODModel
+    // synchronously on the main thread. Without this 50ms yield, React cannot paint the loading
+    // spinner overlay before the UI thread blocks.
+    setTimeout(async () => {
+      try {
+        const spec = {
+          center: placement.center,
+          normal: placement.normal,
+          up: placement.up,
+          size: placement.size,
+          host_mesh: placement.host_mesh,
+          host_material: placement.host_material,
+          material_name: opts.name,
+          cut_hole: opts.cutHole,
+          all_lods: opts.allLods,
+          mirror_x: false,
+        };
+        const result = await invoke<{ model: HODModel; report: { material_index: number; per_lod: [number, number, number][]; warnings: string[] } }>(
+          "add_badge",
+          { model: cur, spec }
+        );
+        setIsLoading(false);
+        commitModel(result.model); // one undo step
+        setBadgePlacement(null);
+        setBadgeToolActive(false);
+        const mat = result.model.materials[result.report.material_index];
+        if (mat) setSelectedNode({ type: "material", name: mat.name });
+        const lods = result.report.per_lod.map(([lod, clipped, tris]) => `LOD ${lod}: ${clipped} hull triangle(s) clipped, ${tris} badge triangle(s)`);
+        setStatusMsg(`Badge '${mat?.name ?? opts.name}' added (${result.report.per_lod.length} LOD${result.report.per_lod.length === 1 ? "" : "s"})`);
+        if (result.report.warnings.length > 0) {
+          alert([`Badge added.`, ...lods, "", "Warnings:", ...result.report.warnings.map((w) => `- ${w}`)].join("\n"));
+        }
+      } catch (e: any) {
+        console.error(e);
+        setIsLoading(false);
+        setStatusMsg("Badge failed");
+        // The footprint stays so the user can nudge it and try again.
+        alert(`Could not add the badge: ${e}`);
+      }
+    }, 50);
+  };
   const [visibleMeshes, setVisibleMeshes] = useState<Record<string, boolean>>({});
   const [isMigrationModalOpen, setIsMigrationModalOpen] = useState(false);
   const [migrationMappings, setMigrationMappings] = useState<Record<string, "joint" | "marker" | "weapon" | "collision" | "navlight" | "engine_burn" | "engine_glow">>({});
@@ -229,6 +291,11 @@ function App() {
       const t = e.target as HTMLElement | null;
       const inField = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
       if (e.key === "Escape") {
+        // Badge tool first: the dialog handles its own Esc (cancel), a second Esc leaves the tool.
+        if (badgeStateRef.current.active) {
+          if (!badgeStateRef.current.placed) setBadgeToolActive(false);
+          return;
+        }
         setSelectedNode(null);
         return;
       }
@@ -1291,6 +1358,21 @@ function App() {
 
                 <div style={{ display: "flex", flexDirection: "column", gap: "4px", marginTop: "4px", borderTop: "1px solid var(--border-color)", paddingTop: "8px" }}>
                   <div style={{ fontSize: "10px", fontWeight: "600", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--accent-cyan)", marginBottom: "2px" }}>
+                    Tools
+                  </div>
+                  <button
+                    className={badgeToolActive ? "primary" : ""}
+                    disabled={!model?.materials?.some((m) => m.shader_name.toLowerCase() === "ship")}
+                    onClick={() => { setBadgePlacement(null); setBadgeToolActive((v) => !v); }}
+                    title="Place a player badge on the hull: hover the ship, scroll to rotate, Shift+scroll to scale, click to confirm"
+                    style={{ height: "26px", fontSize: "11px", display: "flex", alignItems: "center", justifyContent: "center", gap: "6px" }}
+                  >
+                    <Stamp size={13} /> {badgeToolActive ? "Badge tool (Esc to exit)" : "Badge tool"}
+                  </button>
+                </div>
+
+                <div style={{ display: "flex", flexDirection: "column", gap: "4px", marginTop: "4px", borderTop: "1px solid var(--border-color)", paddingTop: "8px" }}>
+                  <div style={{ fontSize: "10px", fontWeight: "600", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--accent-cyan)", marginBottom: "2px" }}>
                     Render Style
                   </div>
                   <select
@@ -1356,6 +1438,7 @@ function App() {
                 teamColor={teamColor}
                 stripeColor={stripeColor}
                 onModelChange={updateModel}
+                badgeTool={{ active: badgeToolActive, frozen: !!badgePlacement, onPlace: setBadgePlacement }}
                 selectedAnimIdx={selectedAnimIdx}
                 setSelectedAnimIdx={setSelectedAnimIdx}
                 isPlaying={isPlaying}
@@ -1742,6 +1825,16 @@ function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {badgePlacement && model && (
+        <BadgeDialog
+          placement={badgePlacement}
+          defaultName={nextBadgeMaterialName(model.materials.map((m) => m.name))}
+          existingMaterialNames={model.materials.map((m) => m.name)}
+          onProceed={handleBadgeProceed}
+          onCancel={() => setBadgePlacement(null)}
+        />
       )}
 
       <SettingsModal
