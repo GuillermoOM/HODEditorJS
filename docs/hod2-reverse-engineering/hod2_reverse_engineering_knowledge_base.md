@@ -239,6 +239,7 @@ The five-joint chain and parenting match exactly. `Direction` and `Rest` offsets
 > If you attempt to use an `"AnimatedTurret"` weapon script but only provide a single joint in the `.ship` config (like `"Weapon_Gun0", "Weapon_Gun0"`), the engine will usually crash or fail to fire because it attempts to traverse the missing child `_Rest` and `_Muzzle` joints. Using a `"Gimbal"` weapon prevents this crash while still allowing the weapon to track targets.
 
 ## 7. Badges and Decals
+(Step-by-step checklist and editor support matrix: `badge-authoring-guide.md`.)
 Badges (player insignias) are implemented as distinct `Material` blocks where the shader name is explicitly set to `"badge"`. 
 *   **Texture Mapping:** Despite acting as a decal, vanilla HOD 2.0 files assign the **exact same 4 texture maps** (Diffuse, Glow, Team, Normal) to the badge material as they do to the main ship hull.
 *   **Geometry:** The badge geometry must be separated into a distinct mesh part (sub-mesh) assigned to the material index of the badge material. The engine takes the player's selected badge graphic, applies it to the UVs of that specific mesh part, and uses the assigned 4 hull textures to composite the badge onto the ship's lighting environment.
