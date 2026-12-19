@@ -51,6 +51,16 @@ proven; items under *Unverified* were not checked at all.
    where the emblem shows; the earlier "only where `$team` marks paint" note was wrong. `isPaint *= 1 - badge.a` only
    affects the specular/peak terms.)
 
+   **The `$glow` texture under the patch matters too** (`sob_ship.frag` lines 452-500: `diffRGB = paint * (1 - glow.g) * (1 - spec)`,
+   `glowRGB = paint * glow.g`, specular from `glow.b - glow.g`). Measured under 40 retail badge patches (HWRM hgn_/vgr_, LOD0,
+   area-weighted at the patch UV0): glow G (self-lit mask) 0.00-0.02 (practically always 0), glow R (spec sharpness) 0.00-0.37,
+   glow B (specular) 0.17-0.45 (typically 0.3), diffuse luminance 0.25-0.53 (typically 0.45). So a retail emblem is lit by the
+   scene, not self-lit, with moderate specular. A high B under the patch (shiny metal) removes diffuse contribution and the emblem
+   looks dark with a white sheen only where the highlight hits; a G above 0 would light the whole patch (plate and emblem) like a
+   glow window. The tool measures only the diffuse luminance, not the glow channels.
+   Because the factor is applied per texel, ALL of the patch's UV0 area must be light: dark specks or panel lines in the diffuse
+   darken the matching parts of the emblem, which shows as an emblem that is white in places and black in others.
+
 ## What not to do
 
 * **Do not embed the emblem image.** There is no `$badge` STAT parameter. Each player's emblem comes from the profile
