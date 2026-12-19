@@ -805,7 +805,8 @@ impl HODModel {
     /// mask, same polarity; B = paint/gloss flag). This builds that texture:
     ///
     /// `team.R = diffuse.A`, `team.G = glow.A` (nearest-resampled to the
-    /// diffuse size), `team.B = 0`, `team.A = 255`.
+    /// diffuse size), `team.B = 0`, `team.A = 255 - min(R, G)` (paint amount,
+    /// so the texture is transparent on plain hull).
     ///
     /// B cannot be recovered from classic data; 0 means "gloss counts as paint
     /// only where R or G says team colour". The source textures are left
@@ -883,7 +884,9 @@ impl HODModel {
                         team[i] = r;
                         team[i + 1] = g;
                         team[i + 2] = 0;
-                        team[i + 3] = 255;
+                        // Alpha = paint amount: transparent on plain hull, opaque on
+                        // team-colour areas. The engine and viewport only read R/G.
+                        team[i + 3] = 255 - r.min(g);
                     }
                 }
                 if !any_paint {
@@ -988,7 +991,7 @@ mod tests {
         assert_eq!(at(0, 0), &[0, 0, 0, 255]); // base + stripe paint
         assert_eq!(at(3, 0), &[255, 0, 0, 255]); // stripe only
         assert_eq!(at(0, 3), &[0, 255, 0, 255]); // base only
-        assert_eq!(at(3, 3), &[255, 255, 0, 255]); // plain hull
+        assert_eq!(at(3, 3), &[255, 255, 0, 0]); // plain hull: transparent
         // Second run leaves it alone.
         let again = model.generate_team_textures_from_alpha();
         assert!(again.generated.is_empty());

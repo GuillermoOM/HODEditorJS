@@ -251,7 +251,7 @@ Badges (player insignias) are implemented as distinct `Material` blocks where th
 (Source: HW2C `shaders/fp_arb/ship.fp`, found by the `hwrm-modern` session; alpha decode verified here on `hgn_scout` 2026-12-18.)
 *   None of the 562 HW2C HODs has `$team` or `$normal`; ship materials bind only `$diffuse` + `$glow` (badges add `$mask`). HWRM adds a `$team` texture instead.
 *   The `ship` fragment program reads `teamBaseAmount = 1 - diffuse.a` and `teamStripeAmount = 1 - glow.a`, tints with `teamColour = (tex - 0.5) + (tex + 0.5) * teamUniform` and lerps it over the base. So alpha 0 = team colour, alpha 1 = plain hull. `glow.g` = glow mix, `glow.b` = specular mask.
-*   HWRM `_TEAM`: R = base mask, G = stripe mask (same polarity, 0 = team colour), B = paint/gloss flag (`isPaint = 1 - r*g*(1-b)`). Classic-to-HWRM mapping used by `generate_team_textures_from_alpha`: R = diffuse alpha, G = glow alpha, B = 0.
+*   HWRM `_TEAM`: R = base mask, G = stripe mask (same polarity, 0 = team colour), B = paint/gloss flag (`isPaint = 1 - r*g*(1-b)`). Classic-to-HWRM mapping used by `generate_team_textures_from_alpha`: R = diffuse alpha, G = glow alpha, B = 0, A = 255 - min(R,G) (cosmetic: neither game reads team alpha).
 *   Painted pixels in HW2C masks are alpha 1, not 0 (hgn_scout: 25.6% = 1, 61.8% = 255), so test for `< ~16`, never `== 0`.
 *   HW2C ship HODs have VERS 0x200 but no POOL: mesh/texture data is inline, so `is_v2` (= POOL present) is false in the parser and LMIP textures are `[len name][fourcc][mip count][w][h][mip0 texels]...`; the later mips are interleaved `[w][h][texels]`, which the editor ignores (it only decodes mip 0 and regenerates mips on save).
 
