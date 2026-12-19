@@ -1,0 +1,221 @@
+# Badge tool: design spec
+
+**Status: PROPOSED, NOT IMPLEMENTED (2026-12-19).** This is a design for a future feature, not a description of current behaviour,
+so it is deliberately *not* in `docs/ui-source-of-truth/` (that folder must only describe what the code does today).
+When the tool is built, move the user-facing part into `ui-source-of-truth/` and keep this page as the rationale.
+
+Background and retail facts: [`badge-authoring-guide.md`](badge-authoring-guide.md). Knowledge base section 7.
+
+## 1. Goal
+
+Let a user add a player badge to a HOD without leaving the editor: point at the hull where the emblem should go, orient and
+size it, click, confirm. The result must be structurally identical to what retail HODs contain, so the game (and
+`hwrm-modern`) treat it as a normal badge.
+
+### Non-goals
+
+* Authoring or embedding emblem artwork (there is no `$badge` param; the emblem comes from the player profile at run time).
+* Editing/moving an existing badge (see 10, "Later").
+* Painting the `_TEAM` texture (the tool only checks it, see 8).
+* Free-form badge shapes. The footprint is a square (emblems are square images), scaled uniformly.
+
+## 2. What the design rests on (retail facts)
+
+All from the guide; verified items marked V, inferred items I.
+
+1. V: the badge is its own mesh part with its own material, shader `badge`, bound to the **hull's four textures**.
+2. V: UV0 = the hull texture under the patch, UV1 = 0..1 across the patch; vertex mask includes `0x10`; BMSH v1401 (`0x579`).
+3. V: the patch **replaces** the hull surface. The hull has a hole exactly where the badge is; hole edge and badge edge coincide
+   with no gap (Blender, retail `hgn_battlecruiser`; triangle survey on 5 ships).
+4. V: the patch may have more than 4 vertices (battlecruiser: 5 vertices / 3 triangles).
+5. V: retail repeats the badge in every LOD the ship has.
+6. I: `_TEAM` must mark the area under the badge as paint, otherwise the emblem is not visible (`ship.frag`: `isPaint *= 1 - badge.a`).
+
+## 3. UX
+
+### 3.1 Entering the tool
+* A **Badge tool** toggle (toolbar or Layers/viewport panel; exact location is a UI decision). Exclusive with other viewport
+  interactions (engine shape point dragging, gizmos). `Esc` or toggling again exits.
+* Available only when a model with at least one `ship`-shader material is loaded. Works in any shaded/textured render mode; in
+  wireframe/untextured it still works but the preview is harder to read.
+* Only LOD0 meshes are hit-tested (they are the visible ones by default; other LODs are handled by the same footprint, see 6.5).
+
+### 3.2 Hover / placement
+* The cursor raycasts the visible LOD0 hull meshes. The first hit gives the **hit triangle**, point, surface normal and the **host
+  part** (and so the host material).
+* A **footprint preview** follows the cursor: a square outline projected onto the hull along the hit normal, drawn as a decal
+  (three.js `DecalGeometry` clips the target mesh to an oriented box; the same idea as the final cut), with an **arrow/notch on
+  one edge marking the emblem's "up"** (+v of UV1) so the orientation is unambiguous.
+* **Scroll** rotates the footprint about the normal (steps of 5 degrees; `Alt` = 1 degree).
+* **Shift+scroll** scales the square (uniform, multiplicative steps, clamped to a minimum of a few model units and a maximum
+  relative to the host bounding box so a mis-scroll cannot swallow the hull).
+* While the tool is active and the cursor is over the viewport the wheel is captured (no camera zoom). Orbit/pan with the mouse
+  buttons still work; zoom stays available through `Ctrl+scroll` (or a visible hint, to be decided in implementation).
+* The preview turns red with a one-line reason when placement is not valid (see 5).
+
+### 3.3 Confirm
+* **Click** freezes the footprint and opens a confirm dialog (not an alert; same loading-overlay pattern as other heavy
+  commands, see handbook section 6):
+  * Host: `<mesh> / <material>` (read only, from the hit part).
+  * Badge name: default `Badge<n>_MAT` for the new material (n = first free index).
+  * [x] Cut the hole in the hull (default on; off = overlay, see 6.6)
+  * [x] Add to every LOD (default on)
+  * [ ] Mirror to the other side (X = 0 plane; default off, see 7)
+  * Result summary before applying: number of hull triangles clipped / moved, LODs affected, warnings.
+* **Proceed** applies; **Cancel** returns to placement with the footprint kept.
+* The whole operation is one `onModelChange` commit, i.e. **one undo step** (App.tsx history, coalescing not needed).
+* After applying: the tool exits, the new badge material is selected in the hierarchy, and a status message reports what was done.
+
+## 4. Footprint definition
+
+In **ship space** (the HOD's world frame, joints applied; the same frame the viewport uses):
+
+```
+center : [f32; 3]   point on the hull (hit point)
+normal : [f32; 3]   unit surface normal at the hit (tangent plane normal)
+up     : [f32; 3]   unit vector in the tangent plane = emblem +v direction (after rotation)
+size   : f32        side length of the square, model units
+```
+
+`right = up x normal` (right-handed; sign fixed by the UV1 convention in 6.4). Footprint points are expressed per mesh in the
+mesh's local space by inverting the mesh's joint transform before clipping.
+
+## 5. Validation (preview colour + confirm warnings)
+
+| Check | Result |
+| --- | --- |
+| Hit part's material shader is not `ship` | Invalid (other shaders were not verified against the classic/retail badge setup; relax later) |
+| Footprint centre not on a front-facing hull triangle | Invalid |
+| Fewer than N triangles intersect the prism (N small, e.g. 1) | Invalid |
+| Selected triangles' normals deviate from the hit normal by more than a threshold (default 45 degrees) | Warning "wraps a corner, UV1 will distort" |
+| Footprint overlaps parts of a **different** material (e.g. a bay) | Warning; only the host material is clipped |
+| Footprint overlaps an existing `badge` part | Invalid (no overlapping badges) |
+| Material name collision | Auto-suffix |
+
+## 6. Data transformation (Rust, `parser`)
+
+New method on `HODModel` (suggested home: new `parser/src/badge.rs`, re-exported through `hod.rs`):
+
+```rust
+pub struct BadgeSpec {
+    pub center: [f32; 3], pub normal: [f32; 3], pub up: [f32; 3], pub size: f32,
+    pub host_mesh: usize,          // index into model.meshes of the LOD0 hit mesh
+    pub host_material: usize,      // material index of the hit part
+    pub material_name: String,
+    pub cut_hole: bool, pub all_lods: bool, pub mirror_x: bool,
+}
+pub struct BadgeReport {
+    pub material_index: usize,
+    pub per_lod: Vec<(i32 /*lod*/, usize /*hull tris clipped*/, usize /*patch tris*/)>,
+    pub warnings: Vec<String>,
+}
+impl HODModel { pub fn add_badge(&mut self, spec: &BadgeSpec) -> Result<BadgeReport, String>; }
+```
+
+Tauri command `add_badge(model, spec) -> { model, report }` (same shape as `generate_team_textures`), TS side in the viewport tool.
+
+### 6.1 Selection of the triangles to clip
+For each target mesh (LOD0 host; other LODs see 6.5): consider only parts using the host material. Seed = the hit triangle; grow by
+adjacency (shared positions) over triangles that (a) intersect the footprint prism (4 side planes, infinite along the normal
+within a depth limit of `size`), (b) have a normal within the deviation limit of the hit normal. Triangles on the far side of a
+thin hull are excluded by the connectivity + depth limit.
+
+### 6.2 Clipping
+Each selected triangle is clipped against the four side planes (Sutherland-Hodgman). The **inside polygon** becomes the badge
+patch (fan-triangulated); the **outside polygons** stay in the hull (also fan-triangulated). Cut points are computed from the
+original edge endpoint *positions* with a deterministic formula (smaller-index endpoint first) so the two triangles sharing a cut
+edge produce bit-identical points: no cracks along the seam. Triangles entirely inside move to the patch unchanged; triangles
+entirely outside are untouched. This reduces to retail's "faces moved into their own part" when the footprint follows hull edges.
+
+All vertex attributes are linearly interpolated at cut points: position, normal (renormalised), UV0, colour, skinning data
+(copied from the nearest original vertex). Tangent/binormal are not interpolated; the compiler regenerates them on save
+(`should_gen_tangents`).
+
+### 6.3 New part
+A new `HODMeshPart` in the same `HODMesh` (same LOD) with `material_index` = the new badge material and `vertex_mask` = host mask | `0x10`.
+Vertices are de-duplicated by (position, UV0, UV1). `u16` index limit is not a concern (patch is small).
+
+### 6.4 UV1
+For every patch vertex `p`: `x = (p - center) . right`, `y = (p - center) . up`; `UV1 = (x/size + 0.5, y/size + 0.5)`, clamped to 0..1
+(cut points land exactly on the border, so clamping only removes float noise).
+**Orientation convention is an open question (O1).** The retail battlecruiser patch observed: `u` increases toward the stern
+(-z) and `v` increases toward the ship centreline. The tool defaults `up` to the direction that reproduces that mapping on a
+side patch, and the first in-game test fixes the default. The user can always correct it with scroll rotation.
+
+### 6.5 LODs
+`all_lods`: for each other mesh of the same node (`name`/`parent_name` pair) with a different `lod`, apply 6.1-6.4 with the same
+ship-space footprint (hull is coarser, the patch is coarser; that is what retail does). A LOD where no host triangles intersect
+the prism is skipped and reported. LOD0 failing aborts the operation; other LODs failing only warn.
+
+### 6.6 Hole vs overlay
+`cut_hole = false` leaves the hull intact and adds a coplanar patch copy on top. Retail never does this and it may z-fight in game
+(unverified), so the dialog marks it "not recommended".
+
+### 6.7 Material
+`HODMaterial { name, shader_name: "badge", texture_maps: host.texture_maps.clone(), params: host.params.clone(), .. }` (same as
+`convert_classic_badges`). If the host has no `$team`, the dialog tells the user to run "Generate _TEAM" first (or auto-runs it
+for `ship` materials with alpha masks).
+
+## 7. Mirror (optional, default off)
+Mirror the footprint across X = 0 (`center.x`, `up.x`, `normal.x` negated), run the same operation on the mirrored side, and flip
+`up` handedness so the emblem reads correctly instead of mirrored (the mirrored patch has reversed winding relative to its UVs; the
+UV1 handedness is recomputed from the mirrored `right`/`up`, not copied). Only offered when the host mesh is roughly X-symmetric
+(bounding box centre |x| below a small fraction of the half-width).
+
+## 8. `_TEAM` paint check (advisory)
+On confirm, sample the host `$team` texture (R and G) over the patch's UV0 triangles. If less than ~90% of the area is paint
+(R or G below 255), warn: "the emblem will only show where `_TEAM` marks paint". The tool never edits the texture.
+
+## 9. Viewport implementation notes
+* **There is no Raycaster in `Viewport.tsx` today** (picking elsewhere is screen-space distance tests). The tool adds one, limited
+  to LOD0 meshes with `visible = true`, and needs a stable mapping from `THREE.Mesh` back to model data: add
+  `userData.meshIndex` / `userData.partIndex` next to the existing `visKey` / `parentJointName` where meshes are created
+  (`Viewport.tsx`, around the `threeMesh.userData.visKey = ...` assignment), and `faceIndex -> triangle` through the part's
+  index buffer (indices are `Uint32` in the three.js geometry but come from `part.indices`, same order).
+* Hit triangle -> host part -> host material gives the data for `BadgeSpec`.
+* Preview: `DecalGeometry` (in `three/examples/jsm/geometries/DecalGeometry.js`, present in the installed three 0.184) with a
+  small texture that draws the outline and the "up" arrow; `depthTest` on, `polygonOffset` to avoid z-fighting with the hull.
+* Wheel capture: attach a non-passive `wheel` listener on the renderer element while the tool is active; `preventDefault()` so
+  OrbitControls does not zoom.
+* Joint transforms: hull meshes may be parented to joints; compute the ship-space hit point with the mesh's world matrix and send
+  ship-space footprint values; Rust inverts per mesh.
+
+## 10. Later (not in the first version)
+* Move/resize/remove an existing badge (remove = merge the patch back into the host part, deleting the badge material if unused).
+* Snap the footprint boundary to nearby hull edges/panel lines.
+* Non-square footprints for custom badge layouts, if a use case appears.
+* Optional automatic `_TEAM` paint under the badge.
+
+## 11. Test plan
+**Unit (Rust):**
+1. Planar grid hull, axis-aligned footprint on grid lines: no clipping, triangles move, hull area + patch area = original area.
+2. Planar grid, rotated footprint: clipped; total area preserved within 1e-4; every interior edge appears in exactly two
+   triangles across hull + patch combined (watertight, no cracks).
+3. UV1: corners map to (0,0), (1,0), (1,1), (0,1) for rotation 0 and rotate by quarter turns; interpolated UV0 equals the planar hull UV.
+4. Hull with a bend (two planes at 60 degrees): the corner-wrap warning fires; footprint entirely on one plane has none.
+5. Far-side exclusion: thin box hull, footprint on the top face does not touch the bottom face.
+6. All-LOD copy: LOD1/LOD2 get the patch; a LOD without geometry under the footprint is skipped and reported.
+7. Material: badge material copies the host's maps/params; name collision gets a suffix; saving + reloading keeps `$diffuse/$glow/$team/$normal`, mask `0x10`, UV1.
+8. Mirror: mirrored patch has UV1 spanning 0..1 and the same orientation sense as the original when viewed from outside.
+
+**Real data (no retail data in the repo; run locally):** run the tool on a retail hull (e.g. `hgn_scout`, `hgn_carrier`; a ship that
+already has a badge is fine, place the new one elsewhere), save, reload, and compare the new badge's structure with the retail one: part
+count, vertex mask, BMSH version, material bindings. `verify_lossless` must remain unchanged (the tool is edit-time only).
+
+**Manual (user), recorded in `docs/manual-test-log.md`:** hover preview follows the hull and the "up" arrow is readable; scroll /
+shift+scroll behave as specified; confirm creates the badge; undo removes it in one step; saved HOD loads in HWRM with the emblem
+visible, right way up, no gap or crack at the seam; every LOD shows it.
+
+## 12. Open questions / risks
+* **O1 emblem orientation convention** (6.4): which image axis is "up" for the player's emblem TGA as the engine samples UV1. Needs one in-game test.
+* **O2** whether retail requires the badge part to follow its host part in the part list (all retail examples put it after the hull); keep that order.
+* **O3** z-fighting for `cut_hole = false` (unverified, see 6.6).
+* **O4** hairline cracks where a hard edge inside the footprint separates two triangles that were excluded from the selection by the normal limit; mitigated by selecting by connectivity, to be checked on real hulls with sharp panel edges.
+* **O5** `_TEAM` paint requirement (guide item 7) is inferred, not proven.
+* **R1** The wheel override conflicts with camera zoom; the interaction needs a visible hint and an escape hatch (`Esc`).
+
+## 13. Implementation phases
+1. **P1 core:** `add_badge` for LOD0, hole cut, UV1, material, tests 1-5 and 7. No UI (callable from a test bin).
+2. **P2 viewport tool:** raycast + preview + wheel/shift+wheel, confirm dialog, Tauri command, one undo step.
+3. **P3 extras:** all LODs, mirror, `_TEAM` paint check, remaining tests.
+4. **P4 in-game verification** and fixing O1/O2; then move the UX description into `ui-source-of-truth/` and update the guide's support matrix.

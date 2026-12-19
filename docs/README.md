@@ -36,6 +36,7 @@ This directory contains the **current**, active specifications for the `.HOD` fo
 - [HOD 2.0 Creation Specification](hod2-reverse-engineering/hod2-creation-specification.md) - How we construct HOD 2.0 files.
 - [POOL Chunk Spec](hod2-reverse-engineering/pool-chunk-specification.md) - How vertices, faces, and materials are packed.
 - [Badge Guide](hod2-reverse-engineering/badge-authoring-guide.md) - What a ship HOD needs to carry a player badge (quad, `badge` material, UV0/UV1, BMSH v1401), HW2 Classic conversion, and what the editor can and cannot author today.
+- [Badge Tool Design Spec](hod2-reverse-engineering/badge-tool-design-spec.md) - PROPOSED (not implemented) design for a placement tool that adds a badge to a hull: UX, footprint clipping, UV1, LODs, tests, phases.
 - [HOD 1.3 vs HOD 2.0 Comparison](hod2-reverse-engineering/hod1-vs-hod2-comparison.md) - Key differences between legacy and modern formats.
 - [DAEnerys Pipeline Spec](hod2-reverse-engineering/daenerys-obj-to-dae-pipeline.md) - How DAEnerys generates `.DAE` nodes (`ROOT_LOD[0]`, `JNT`, etc.) and how our parser reads them.
 - [Testing Guide](hod2-reverse-engineering/testing-guide.md) - How to run the `cargo run --bin` tests.

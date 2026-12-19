@@ -82,7 +82,7 @@ proven; items under *Unverified* were not checked at all.
 | Create the `badge` material | Should work: set a material's shader to `badge` in the Inspector and bind the hull's four textures (not exercised in this session). |
 | **Author a new badge quad from scratch** | **Not supported.** Neither OBJ import nor DAE import produces UV1 (`dae.rs` sets `uv1: None`), and the Inspector has no UV1 editing, so steps 4-5 cannot be done in the editor. A new ship needs a HOD that already contains the badge parts (a retail/converted ship), whose quad you then keep. |
 
-Possible editor feature (not implemented): "Add badge quad" that, for a selected hull face or rectangle, creates a separate
+Design for that feature: [`badge-tool-design-spec.md`](badge-tool-design-spec.md) (proposed, not implemented). Earlier sketch: "Add badge quad" that, for a selected hull face or rectangle, creates a separate
 part with the `badge` material, UV0 projected from the hull, UV1 = 0..1, in every LOD, and saves as BMSH v1401.
 `convert_classic_badges` already contains the projection (closest point on host triangles + barycentric UV0) that such a
 feature would reuse.
