@@ -19,8 +19,11 @@ import {
   BADGE_ROTATE_FINE_STEP_DEG,
   BADGE_ROTATE_STEP_DEG,
   BADGE_SCALE_STEP,
+  BADGE_EMBLEM_WARN_BELOW,
+  DiffuseLumaCache,
   badgeEuler,
   badgeUp,
+  estimateEmblem,
   footprintSubset,
   makeFootprintTexture,
   worldPositions,
@@ -319,7 +322,7 @@ export const Viewport: React.FC<ViewportProps> = ({
   const meshesGroupRef = useRef<THREE.Group | null>(null);
   const badgeToolRef = useRef(badgeTool);
   badgeToolRef.current = badgeTool;
-  const badgeHudRef = useRef<{ size: number; angle: number; reason: string | null; host: string | null }>({ size: 0, angle: 0, reason: null, host: null });
+  const badgeHudRef = useRef<{ size: number; angle: number; reason: string | null; host: string | null; emblem: number | null | "pending" }>({ size: 0, angle: 0, reason: null, host: null, emblem: null });
   const [badgeHud, setBadgeHud] = useState(badgeHudRef.current);
   
   const navLightsGroupRef = useRef<THREE.Group | null>(null);
@@ -3012,12 +3015,13 @@ export const Viewport: React.FC<ViewportProps> = ({
     const maxSize = Math.max(extent * 0.5, minSize * 2);
     let size = Math.min(Math.max(extent * 0.04, minSize), maxSize);
     let angle = 0; // radians about the surface normal
-    let hover: { mesh: THREE.Mesh; point: THREE.Vector3; normal: THREE.Vector3; face: number } | null = null;
+    let hover: { mesh: THREE.Mesh; point: THREE.Vector3; normal: THREE.Vector3; face: number; tri: [number, number, number] } | null = null;
+    const lumaCache = new DiffuseLumaCache();
     let raf = 0;
     let down: { x: number; y: number } | null = null;
 
-    const publish = (reason: string | null, host: string | null) => {
-      const next = { size, angle: ((angle * 180) / Math.PI) % 360, reason, host };
+    const publish = (reason: string | null, host: string | null, emblem: number | null | "pending" = null) => {
+      const next = { size, angle: ((angle * 180) / Math.PI) % 360, reason, host, emblem };
       badgeHudRef.current = next;
       setBadgeHud(next);
     };
@@ -3092,7 +3096,33 @@ export const Viewport: React.FC<ViewportProps> = ({
       decal.renderOrder = 10;
       decal.frustumCulled = false;
       scene.add(decal);
-      publish(reason, label);
+
+      // Live estimate of how bright a white emblem will be here (host diffuse luminance under the footprint, see
+      // badge_tool.ts). Advisory only: it never blocks placement.
+      let emblem: number | null | "pending" = null;
+      const uvAttr = hover.mesh.geometry.getAttribute("uv") as THREE.BufferAttribute | undefined;
+      if (part && uvAttr && !reason) {
+        const img = lumaCache.get(curModel, part.material_index, schedule);
+        if (img === "pending") {
+          emblem = "pending";
+        } else if (img) {
+          const [ia, ib, ic] = hover.tri;
+          const wp = (i: number) => new THREE.Vector3(world![i * 3], world![i * 3 + 1], world![i * 3 + 2]);
+          const est = estimateEmblem(
+            { pa: wp(ia), pb: wp(ib), pc: wp(ic), ua: [uvAttr.getX(ia), uvAttr.getY(ia)], ub: [uvAttr.getX(ib), uvAttr.getY(ib)], uc: [uvAttr.getX(ic), uvAttr.getY(ic)] },
+            hover.point,
+            n,
+            up,
+            size,
+            img
+          );
+          if (est) {
+            emblem = est.meanEmblem;
+            pose.placement.emblem = est.meanEmblem;
+          }
+        }
+      }
+      publish(reason, label, emblem);
     };
     const schedule = () => {
       if (!raf) raf = requestAnimationFrame(refresh);
@@ -3110,7 +3140,7 @@ export const Viewport: React.FC<ViewportProps> = ({
         if (!hit.face) continue;
         const nrm = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
         if (nrm.dot(raycaster.ray.direction) > 0) continue; // back face: look through to the front one
-        hover = { mesh: hit.object as THREE.Mesh, point: hit.point.clone(), normal: nrm, face: hit.faceIndex ?? 0 };
+        hover = { mesh: hit.object as THREE.Mesh, point: hit.point.clone(), normal: nrm, face: hit.faceIndex ?? 0, tri: [hit.face.a, hit.face.b, hit.face.c] };
         return;
       }
     };
@@ -3255,6 +3285,19 @@ export const Viewport: React.FC<ViewportProps> = ({
           {!badgeTool.frozen && (
             <div style={{ fontFamily: "var(--font-mono)", color: badgeHud.reason ? "#ff6b6b" : "var(--text-muted)" }}>
               {badgeHud.reason ?? (badgeHud.host ? `${badgeHud.host} · size ${badgeHud.size.toFixed(2)} · ${badgeHud.angle.toFixed(0)}°` : `size ${badgeHud.size.toFixed(2)}`)}
+            </div>
+          )}
+          {!badgeTool.frozen && !badgeHud.reason && badgeHud.emblem !== null && (
+            <div
+              style={{
+                fontFamily: "var(--font-mono)",
+                color: badgeHud.emblem === "pending" ? "var(--text-muted)" : badgeHud.emblem < BADGE_EMBLEM_WARN_BELOW ? "#ffb454" : "#4ade80",
+              }}
+              title="How bright a white player emblem will be here: the game scales it by the luminance of the hull diffuse texture under the badge. Retail ships measure 45-95%."
+            >
+              {badgeHud.emblem === "pending"
+                ? "emblem brightness: measuring..."
+                : `emblem brightness ~${Math.round(badgeHud.emblem * 100)}%${badgeHud.emblem < BADGE_EMBLEM_WARN_BELOW ? " - dark texture here, try a lighter panel" : ""}`}
             </div>
           )}
         </div>

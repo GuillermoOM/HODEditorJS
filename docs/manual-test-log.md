@@ -90,6 +90,7 @@ Test hod: `ter_zephyrus`
 - Add badge: new `Badge<n>_MAT` material (shader `badge`, same 4 textures as the hull) selected, hull shows a hole filled by the patch (wireframe), nothing visibly cracked; Ctrl+Z restores the original in one step: [ ] NOT RUN (user)
 - Save as HOD 2.0, reload in the editor: badge material/part still there: [ ] NOT RUN (user)
 - In game (HWRM), 2026-12-19 first run (user): patch position and lighting correct, emblem BLACK because the hull diffuse under the patch was dark (shader multiplies the emblem by the diffuse luminance): [x] explained, see PROGRESS.md; fix = light area in the diffuse under the patch, the tool now warns
+- Hover the hull: HUD shows `emblem brightness ~NN%` (amber and a hint below 60%) and it matches the in-game result (dark ship texture -> low number, light panel -> high number); the dialog repeats the number: [ ] NOT RUN (user)
 - In game (HWRM) re-test with a light area under the patch: emblem shows in the player's colour, orientation correct (O1), nothing z-fights (O3), no visible seam around the patch: [ ] NOT RUN (user)
 
 ## 2026-12-18 - HW2 Classic load + _TEAM generation from alpha (SHA 527b7df + uncommitted)

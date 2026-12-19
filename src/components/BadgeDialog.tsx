@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Stamp } from "lucide-react";
-import type { BadgePlacement } from "../badge_tool";
+import { BADGE_EMBLEM_WARN_BELOW, type BadgePlacement } from "../badge_tool";
 
 interface BadgeDialogProps {
   placement: BadgePlacement;
@@ -44,6 +44,13 @@ export const BadgeDialog: React.FC<BadgeDialogProps> = ({ placement, defaultName
           <br />
           Size: <span style={{ color: "var(--text-primary)", fontFamily: "var(--font-mono)" }}>{placement.size.toFixed(2)}</span> units
         </div>
+        {placement.emblem !== undefined && (
+          <div style={{ fontSize: "12px", color: placement.emblem < BADGE_EMBLEM_WARN_BELOW ? "#ffb454" : "#4ade80", lineHeight: 1.4 }}>
+            Estimated emblem brightness here: ~{Math.round(placement.emblem * 100)}%
+            {placement.emblem < BADGE_EMBLEM_WARN_BELOW &&
+              " - the hull texture under the badge is dark, so the player emblem will look dark or black in game. Cancel and move the badge onto a lighter panel, or paint a light area into the diffuse texture."}
+          </div>
+        )}
         <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "11px", color: "var(--text-muted)", textTransform: "uppercase" }}>
           Badge material name
           <input value={name} onChange={(e) => setName(e.target.value)} autoFocus style={{ fontFamily: "var(--font-mono)", fontSize: "12px" }} />
