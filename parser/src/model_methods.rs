@@ -788,6 +788,41 @@ impl HODModel {
     }
 }
 
+/// Group stem for a generated team texture: the diffuse texture's name without
+/// its compression suffix, `[n]` layer selector or role suffix.
+fn team_texture_base_name(diffuse_name: &str, format: &str, fallback: &str) -> String {
+    let mut stem = diffuse_name.trim();
+    for ext in [".tga", ".png", ".dds"] {
+        if stem.to_lowercase().ends_with(ext) {
+            stem = &stem[..stem.len() - ext.len()];
+        }
+    }
+    let upper = stem.to_uppercase();
+    for fmt in [format, "DXT1", "DXT3", "DXT5"] {
+        if upper.ends_with(fmt) {
+            stem = &stem[..stem.len() - fmt.len()];
+            break;
+        }
+    }
+    if stem.ends_with(']') {
+        if let Some(i) = stem.rfind('[') {
+            stem = &stem[..i];
+        }
+    }
+    let upper = stem.to_uppercase();
+    for role in ["_DIFF", "_DIFX", "_GLOW", "_GLOX", "_SPEC", "_NORM", "_TEAM"] {
+        if upper.ends_with(role) {
+            stem = &stem[..stem.len() - role.len()];
+            break;
+        }
+    }
+    if stem.is_empty() {
+        fallback.to_string()
+    } else {
+        stem.to_string()
+    }
+}
+
 /// Result of [`HODModel::generate_team_textures_from_alpha`].
 #[derive(Debug, Default, Clone)]
 pub struct TeamTextureReport {
@@ -894,8 +929,10 @@ impl HODModel {
                     continue;
                 }
 
-                // Unique texture name derived from the material.
-                let mut name = format!("{}_TEAM", mat_name);
+                // Name it after the diffuse texture so the UI groups it with
+                // its DIFF/GLOW siblings (`Foo_EXPORT_DIFFDXT5` -> `Foo_EXPORT_TEAMDXT5`).
+                let base = team_texture_base_name(&diffuse_name, "DXT5", &mat_name);
+                let mut name = format!("{}_TEAMDXT5", base);
                 let mut n = 2;
                 while self
                     .textures
@@ -903,7 +940,7 @@ impl HODModel {
                     .chain(new_textures.iter())
                     .any(|t| texture_name_key(&t.name) == texture_name_key(&name))
                 {
-                    name = format!("{}_TEAM{}", mat_name, n);
+                    name = format!("{}_TEAM{}DXT5", base, n);
                     n += 1;
                 }
                 new_textures.push(HODTexture {
@@ -978,12 +1015,12 @@ mod tests {
             mk("Badge", "badge", vec!["D", "G"]),
         ];
         let report = model.generate_team_textures_from_alpha();
-        assert_eq!(report.generated, vec!["Skin_TEAM".to_string()]);
-        assert_eq!(model.materials[0].texture_maps, vec!["D", "G", "Skin_TEAM"]);
+        assert_eq!(report.generated, vec!["D_TEAMDXT5".to_string()]);
+        assert_eq!(model.materials[0].texture_maps, vec!["D", "G", "D_TEAMDXT5"]);
         // Same sources -> shared texture; non-ship shaders untouched.
-        assert_eq!(model.materials[1].texture_maps[2], "Skin_TEAM");
+        assert_eq!(model.materials[1].texture_maps[2], "D_TEAMDXT5");
         assert_eq!(model.materials[2].texture_maps.len(), 2);
-        let team = model.textures.iter().find(|t| t.name == "Skin_TEAM").unwrap();
+        let team = model.textures.iter().find(|t| t.name == "D_TEAMDXT5").unwrap();
         assert_eq!((team.width, team.height), (4, 4));
         let (px, w, _) = crate::texture_codec::decode_texture_png_rgba(team).unwrap().unwrap();
         assert_eq!(w, 4);
@@ -1343,5 +1380,19 @@ mod tests {
             model.materials[0].texture_maps,
             names.iter().map(|name| name.to_string()).collect::<Vec<_>>()
         );
+    }
+}
+
+#[cfg(test)]
+mod team_name_tests {
+    use super::team_texture_base_name;
+
+    #[test]
+    fn team_name_groups_with_diffuse() {
+        assert_eq!(team_texture_base_name("Hgn_BC_Main_EXPORT_DIFFDXT5", "DXT5", "M"), "Hgn_BC_Main_EXPORT");
+        assert_eq!(team_texture_base_name("Hgn_Scout_EXPORT[1]DXT5", "DXT5", "M"), "Hgn_Scout_EXPORT");
+        assert_eq!(team_texture_base_name("Foo_DIFF.tga", "DXT5", "M"), "Foo");
+        assert_eq!(team_texture_base_name("DIFF", "DXT5", "M"), "DIFF");
+        assert_eq!(team_texture_base_name("[1]", "DXT5", "Mat"), "Mat");
     }
 }
