@@ -1,6 +1,6 @@
 # Badge tool: design spec
 
-**Status: PROPOSED, NOT IMPLEMENTED (2026-12-19).** This is a design for a future feature, not a description of current behaviour,
+**Status: PHASE 1 (Rust core `add_badge`, no UI) IMPLEMENTED 2026-12-19 in `parser/src/badge.rs`; the viewport tool, Tauri command, mirror and `_TEAM` paint check are NOT implemented (see section 13 and 'Implementation notes' at the end). The rest of this page is design for features that do not exist yet, not a description of current behaviour,
 so it is deliberately *not* in `docs/ui-source-of-truth/` (that folder must only describe what the code does today).
 When the tool is built, move the user-facing part into `ui-source-of-truth/` and keep this page as the rationale.
 
@@ -219,3 +219,44 @@ visible, right way up, no gap or crack at the seam; every LOD shows it.
 2. **P2 viewport tool:** raycast + preview + wheel/shift+wheel, confirm dialog, Tauri command, one undo step.
 3. **P3 extras:** all LODs, mirror, `_TEAM` paint check, remaining tests.
 4. **P4 in-game verification** and fixing O1/O2; then move the UX description into `ui-source-of-truth/` and update the guide's support matrix.
+
+## 14. Implementation notes (Phase 1, what the code actually does)
+
+`HODModel::add_badge(&BadgeSpec) -> Result<BadgeReport, String>` in `parser/src/badge.rs` (re-exported from `hod.rs`). It works on a
+clone and only replaces the model on success, so any error leaves the model untouched. Differences from / additions to sections 6.x:
+
+* **Not implemented yet:** `mirror_x` (returns an error), the `_TEAM` paint check, the Tauri command, every UI piece.
+* **Frame:** `normal` is normalised, `up` is orthogonalised against it, `right = up x normal`; the footprint is transformed into each
+  mesh's local space through its parent joint chain (affine inverse of the row-vector matrices, identity when the joint is missing).
+* **Selection:** host-material triangles whose face normal is within ~80 deg of the hit normal, whose nearest vertex is within `size`
+  of the footprint plane, and whose clip against the square is non-empty; the seed is the candidate nearest to the hit point; the
+  selection is the connected set (shared quantised positions). A warning is added when any selected triangle is more than 45 deg
+  off the hit normal ("wraps a corner"). A badge whose footprint overlaps an existing `badge` part is refused.
+* **Clipping is not plain Sutherland-Hodgman any more.** Plain S-H cuts at the infinite plane lines, which creates vertices on
+  original edges that never touch the square; an unselected neighbour keeps the whole edge, leaving a T-junction. Real implementation:
+  1. every cut point on an ORIGINAL triangle edge is recomputed from that edge's original endpoints (polygon vertices carry an
+     edge mask), never from sub-edge endpoints, so neighbours get bit-identical positions;
+  2. cut points are registered per original edge and every unselected host triangle sharing such an edge is split at the same points
+     (`conform_triangle`);
+  3. outside pieces get the vertices of the other pieces that lie on their edges inserted (a chord cut by an early plane is later
+     subdivided), and every piece is triangulated by ear clipping that is forced to use collinear vertices (a fan would leave them as
+     T-junctions or produce zero-area triangles).
+* **UV1** = `(x/size + 0.5, y/size + 0.5)` clamped to 0..1; patch vertices are de-duplicated on (position, UV0); UV0/colour/normal are
+  interpolated at cut points, tangents are left empty (the compiler regenerates them), skinning data is copied from the nearer vertex.
+* **Patch part:** appended after the hull parts (O2 still open), `vertex_mask = host | 0x10`, material = clone of the host with
+  shader `badge`, a unique name (`_2`, `_3`... on collision) and for other LODs `<name>_LOD<n>`. Other LODs use the host material
+  when the LOD uses it, otherwise the `ship` material with the most vertices; a LOD without a hull under the footprint is skipped with a
+  warning (the host LOD itself must succeed).
+* **Hull vertices** that end up unused are compacted; more than 65535 vertices in a part is an error (indices are `u16`).
+
+**Tests** (`badge::tests`, 7): axis-aligned footprint (area conserved), rotated footprint (area conserved + every edge shared by exactly
+two triangles except the grid border: no cracks), UV1 corners and emblem rotation, material/mask/compiler keeps `0x10` + UV1, corner-wrap
+warning and far-side sheet ignored, errors leave the model untouched (off hull, up || normal, non-ship host, overlapping badge), badge repeated
+on a second LOD with one shared material.
+
+**Real-ship smoke test** (throwaway probe, not committed): a 12-unit badge on a mid-hull triangle of `hgn_battlecruiser` and `hgn_destroyer`
+(vanilla HWRM): total mesh surface area before/after identical to 4 decimals on every LOD; save with `generate_v2_from_model` and reload keeps
+the new `badge` material and part with mask `0x601B` and UV1. On the battlecruiser LOD1/LOD2 were skipped ("no hull triangle ... under the
+footprint": the simplified hull does not lie under the same footprint at that spot), on the destroyer all three LODs got a patch. The compiler
+saves the patch as an un-indexed triangle list (9 vertices for 3 triangles, retail uses 5); functionally equivalent.
+**Not verified in game:** emblem orientation (O1), part order (O2), z-fighting without the hole (O3).

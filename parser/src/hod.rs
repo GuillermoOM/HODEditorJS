@@ -11,3 +11,4 @@ pub use crate::parse::*;
 pub use crate::serialize::*;
 pub use crate::texture_codec::*;
 pub use crate::types::*;
+pub use crate::badge::*;

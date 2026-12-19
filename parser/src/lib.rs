@@ -1,3 +1,4 @@
+pub mod badge;
 pub mod collision;
 pub mod compiler;
 pub mod dae;

@@ -1000,7 +1000,7 @@ impl HODModel {
 
 /// Closest point on triangle `t` to `p` (Ericson, Real-Time Collision Detection 5.1.5).
 /// Returns (squared distance, barycentric weights of the closest point).
-fn closest_point_on_triangle(p: [f32; 3], t: &[[f32; 3]; 3]) -> (f32, [f32; 3]) {
+pub(crate) fn closest_point_on_triangle(p: [f32; 3], t: &[[f32; 3]; 3]) -> (f32, [f32; 3]) {
     let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let (a, b, c) = (t[0], t[1], t[2]);
