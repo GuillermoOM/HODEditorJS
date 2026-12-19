@@ -59,6 +59,8 @@ proven; items under *Unverified* were not checked at all.
 * **Confirmed in Blender on retail `hgn_battlecruiser` (user, 2026-12-19):** the badge is its own mesh part with its own
   material (`Badge0_MAT`) whose base colour is the hull's `Hgn_BattleCruiser_Main_DIFF` texture, and its UV0 island sits on
   the hull texture exactly over the panel the patch covers. The hull's panel detail continues seamlessly across the patch.
+* **The hole is real (user, Blender, 2026-12-19):** with the badge part hidden, the retail `hgn_battlecruiser` hull mesh shows an
+  open rectangular gap at the badge spot (the interior geometry underneath is visible through it).
 * **The patch is not necessarily a 4-vertex quad.** The battlecruiser's has 5 vertices / 3 triangles: an extra vertex on one
   edge lets the patch follow the hull's bend. A badge tool must accept any small convex triangle patch, not just quads.
 
