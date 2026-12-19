@@ -842,6 +842,35 @@ fn convert_weapon_to_turret(
     Ok(model)
 }
 
+#[derive(serde::Serialize)]
+struct TeamTextureResult {
+    model: HODModel,
+    generated: Vec<String>,
+    skipped: Vec<(String, String)>,
+}
+
+/// Build `$team` textures for HW2 Classic `ship` materials from the alpha
+/// channels of their `$diffuse` / `$glow` textures (see
+/// `HODModel::generate_team_textures_from_alpha`).
+#[tauri::command]
+fn generate_team_textures(mut model: HODModel) -> Result<TeamTextureResult, String> {
+    let report = model.generate_team_textures_from_alpha();
+    write_log(
+        "INFO",
+        &format!(
+            "Generated {} team texture(s) from diffuse/glow alpha: {:?} (skipped {})",
+            report.generated.len(),
+            report.generated,
+            report.skipped.len()
+        ),
+    );
+    Ok(TeamTextureResult {
+        model,
+        generated: report.generated,
+        skipped: report.skipped,
+    })
+}
+
 #[tauri::command]
 fn auto_generate_collision_from_mesh(
     mut model: HODModel,
@@ -967,7 +996,8 @@ pub fn run() {
             import_dae_file,
             select_dae_file,
             convert_weapon_to_turret,
-            auto_generate_collision_from_mesh
+            auto_generate_collision_from_mesh,
+            generate_team_textures
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

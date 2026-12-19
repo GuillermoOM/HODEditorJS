@@ -82,6 +82,13 @@ Test hod: `ter_zephyrus`
 
 ## Test Runs
 
+## 2026-12-18 - HW2 Classic load + _TEAM generation from alpha (SHA 527b7df + uncommitted)
+- Automated: 562/562 HW2C HODs parse (throwaway example); `cargo test --lib` 55 passed incl. `team_texture_from_classic_alpha_masks`; `npm run build`; `cargo check` of `src-tauri`; `hgn_scout` classic -> generate -> `generate_v2_from_model` -> reparse keeps `$diffuse/$glow/$team` on both ship materials. Diffuse alpha verified equal to an independent DXT5 decode.
+- In app (user): open an HW2C HOD (e.g. `HW2C/ship/hgn_scout/hgn_scout.hod`), select the `H_Scout_Skin` material, click "Generate _TEAM from diffuse/glow alpha": a `H_Scout_Skin_TEAM` texture appears and is bound to the Team slot; viewport team preview paints the same areas as the classic ship: [ ] NOT RUN (user)
+- Save as HOD 2.0 and load in HWRM: ship loads, team colour appears on the same areas as the classic ship (colours may differ a little; B channel is 0): [ ] NOT RUN (user)
+- Known not covered: badge material, `matte`/`thruster` shaders, no `$normal` on converted ships.
+
+
 ---
 SHA: see git log (texture-binding fix after `1f8351e`)
 Timestamp: `17/12/2026`

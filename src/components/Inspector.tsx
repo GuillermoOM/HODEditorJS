@@ -2848,6 +2848,44 @@ export const Inspector: React.FC<InspectorProps> = ({
       const material = model.materials?.find(m => m.name === selectedNode.name);
       if (!material) return <div style={{ color: "var(--text-muted)", textAlign: "center" }}>Material not found</div>;
 
+      // HW2 Classic keeps the team-colour masks in the $diffuse / $glow alpha
+      // channels; HWRM wants a separate $team texture (R = base mask, G = stripe mask).
+      const canGenerateTeam =
+        (material.shader_name || "").toLowerCase() === "ship" &&
+        !!material.texture_maps?.[0] &&
+        !material.texture_maps?.[2];
+
+      const handleGenerateTeamTexture = () => {
+        setIsLoading?.(true);
+        setStatusMsg?.("Generating _TEAM texture from diffuse/glow alpha...");
+        // TRAP COMMENT: Do not remove this setTimeout! Tauri IPC serializes the entire HODModel
+        // synchronously on the main thread. Without this 50ms yield, React cannot paint the loading
+        // spinner overlay before the UI thread blocks.
+        setTimeout(async () => {
+          try {
+            const result = await invoke<{ model: any; generated: string[]; skipped: [string, string][] }>(
+              "generate_team_textures",
+              { model }
+            );
+            setIsLoading?.(false);
+            if (result.generated.length > 0) {
+              onModelChange?.({ ...result.model, textures_modified: true });
+            }
+            const lines = [
+              result.generated.length > 0
+                ? `Generated ${result.generated.length} team texture(s): ${result.generated.join(", ")}`
+                : "No team texture was generated.",
+              ...result.skipped.map(([name, reason]) => `${name}: skipped (${reason})`),
+            ];
+            alert(lines.join("\n"));
+          } catch (e: any) {
+            console.error(e);
+            setIsLoading?.(false);
+            alert(`Failed to generate team texture: ${e}`);
+          }
+        }, 50);
+      };
+
       const handleMaterialNameChange = (newName: string) => {
         if (!newName) return;
         const updatedMaterials = model.materials.map(m => {
@@ -3011,6 +3049,15 @@ export const Inspector: React.FC<InspectorProps> = ({
               <label style={{ display: "block", fontSize: "11px", color: "var(--text-secondary)", fontWeight: "500", marginBottom: "6px" }}>
                 Texture Mapping
               </label>
+              {canGenerateTeam && (
+                <button
+                  onClick={handleGenerateTeamTexture}
+                  style={{ width: "100%", marginBottom: "6px" }}
+                  title="Build a _TEAM texture from the alpha channels of the diffuse (base colour) and glow (stripe colour) textures, as used by HW2 Classic ships"
+                >
+                  Generate _TEAM from diffuse/glow alpha
+                </button>
+              )}
               <div style={{ display: "flex", flexDirection: "column", gap: "8px", background: "rgba(0,0,0,0.15)", padding: "10px", borderRadius: "4px" }}>
                 {(() => {
                   const groups = parseTextureGroups(model.textures || []);

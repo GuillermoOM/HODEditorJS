@@ -247,6 +247,14 @@ Badges (player insignias) are implemented as distinct `Material` blocks where th
 *   **Badges need UV1 and BMSH v1401:** the decal is placed by the **second UV set** (vertex mask `0x10`). The engine reader (`hwrm-modern/src/FileIO/HodMesh.cpp:311-327`) only reads uv1 from BMSH **v1401** (`0x579`); v1400 (`0x578`) always sets `uv1 = uv0`. `hgn_destroyer` badge parts use mask `0x601B` with uv1 spanning `0..1` over the quad. Vanilla ships mix both versions (sample of 148: 85 v1400, 63 v1401).
 *   **Save traps fixed 2026-11-14 (were making every saved badge invisible):** (1) `auto_assign_and_resize_textures` trimmed `badge` to a single `Diffuse` slot, so STAT lost `$glow/$team/$normal`; (2) `read_vertex` discarded uv1/uv2 and `write_vertex` wrote zeros, while `compiler.rs` stripped mask `0x30` and wrote every mesh as BMSH v1400. Size-only `verify_lossless` cannot catch either: compare STAT params and per-part (pos, uv0, uv1) sets instead.
 
+### HW2 Classic (HW2C) team colours live in the diffuse/glow alpha channels
+(Source: HW2C `shaders/fp_arb/ship.fp`, found by the `hwrm-modern` session; alpha decode verified here on `hgn_scout` 2026-12-18.)
+*   None of the 562 HW2C HODs has `$team` or `$normal`; ship materials bind only `$diffuse` + `$glow` (badges add `$mask`). HWRM adds a `$team` texture instead.
+*   The `ship` fragment program reads `teamBaseAmount = 1 - diffuse.a` and `teamStripeAmount = 1 - glow.a`, tints with `teamColour = (tex - 0.5) + (tex + 0.5) * teamUniform` and lerps it over the base. So alpha 0 = team colour, alpha 1 = plain hull. `glow.g` = glow mix, `glow.b` = specular mask.
+*   HWRM `_TEAM`: R = base mask, G = stripe mask (same polarity, 0 = team colour), B = paint/gloss flag (`isPaint = 1 - r*g*(1-b)`). Classic-to-HWRM mapping used by `generate_team_textures_from_alpha`: R = diffuse alpha, G = glow alpha, B = 0.
+*   Painted pixels in HW2C masks are alpha 1, not 0 (hgn_scout: 25.6% = 1, 61.8% = 255), so test for `< ~16`, never `== 0`.
+*   HW2C ship HODs have VERS 0x200 but no POOL: mesh/texture data is inline, so `is_v2` (= POOL present) is false in the parser and LMIP textures are `[len name][fourcc][mip count][w][h][mip0 texels]...`; the later mips are interleaved `[w][h][texels]`, which the editor ignores (it only decodes mip 0 and regenerates mips on save).
+
 ### Vanilla collision meshes are tight, concave and low-poly (not convex hulls)
 Vanilla COLD meshes follow the hull at about LOD0 volume (collision volume / LOD0 volume ~0.9-1.05), are concave and hold roughly 60-400 triangles whatever the ship size (battlecruiser 260, corvette ~300, small junk ~74). The editor therefore generates collision by welding and simplifying the selected visible meshes (no inflation) instead of an inflated convex hull; see `collision.rs::generate_tight_collision`.
 

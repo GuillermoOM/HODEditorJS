@@ -788,8 +788,211 @@ impl HODModel {
     }
 }
 
+/// Result of [`HODModel::generate_team_textures_from_alpha`].
+#[derive(Debug, Default, Clone)]
+pub struct TeamTextureReport {
+    /// Names of the generated `_TEAM` textures.
+    pub generated: Vec<String>,
+    /// `(material name, reason)` for every material that was left untouched.
+    pub skipped: Vec<(String, String)>,
+}
+
+impl HODModel {
+    /// HW2 Classic ships carry the team-colour masks in the alpha channel of
+    /// `$diffuse` (base colour) and `$glow` (stripe colour); alpha 0 = team
+    /// colour, 255 = plain hull (see HW2C `shaders/fp_arb/ship.fp`). HWRM keeps
+    /// them in a separate `$team` texture instead (R = base mask, G = stripe
+    /// mask, same polarity; B = paint/gloss flag). This builds that texture:
+    ///
+    /// `team.R = diffuse.A`, `team.G = glow.A` (nearest-resampled to the
+    /// diffuse size), `team.B = 0`, `team.A = 255`.
+    ///
+    /// B cannot be recovered from classic data; 0 means "gloss counts as paint
+    /// only where R or G says team colour". The source textures are left
+    /// untouched. Only the `ship` shader is handled: the other shaders' classic
+    /// fragment programs were not verified to use the same alpha convention.
+    pub fn generate_team_textures_from_alpha(&mut self) -> TeamTextureReport {
+        use crate::texture_codec::{decode_texture_png_rgba, encode_b64_png_thumbnail, texture_name_key};
+
+        let mut report = TeamTextureReport::default();
+        // (diffuse key, glow key) -> index of the already generated texture, so
+        // materials that share both sources share one team texture.
+        let mut by_sources: Vec<((String, String), String)> = Vec::new();
+        let mut new_textures: Vec<HODTexture> = Vec::new();
+
+        for mat_index in 0..self.materials.len() {
+            let mat = &self.materials[mat_index];
+            let mat_name = mat.name.clone();
+            if !mat.shader_name.eq_ignore_ascii_case("ship") {
+                continue;
+            }
+            if mat.texture_maps.get(2).map_or(false, |t| !t.is_empty()) {
+                report.skipped.push((mat_name, "already has a $team texture".to_string()));
+                continue;
+            }
+            let diffuse_name = mat.texture_maps.first().cloned().unwrap_or_default();
+            let glow_name = mat.texture_maps.get(1).cloned().unwrap_or_default();
+            if diffuse_name.is_empty() {
+                report.skipped.push((mat_name, "no $diffuse texture".to_string()));
+                continue;
+            }
+            let key = (texture_name_key(&diffuse_name), texture_name_key(&glow_name));
+
+            let team_name = if let Some((_, existing)) = by_sources.iter().find(|(k, _)| *k == key) {
+                existing.clone()
+            } else {
+                let find = |name: &str| {
+                    let k = texture_name_key(name);
+                    self.textures.iter().find(|t| texture_name_key(&t.name) == k)
+                };
+                let decode = |name: &str| -> Result<Option<(Vec<u8>, u32, u32)>, String> {
+                    match find(name) {
+                        Some(t) => decode_texture_png_rgba(t),
+                        None => Ok(None),
+                    }
+                };
+                let diffuse = match decode(&diffuse_name) {
+                    Ok(Some(d)) => d,
+                    Ok(None) => {
+                        report.skipped.push((mat_name, "diffuse texture has no decoded pixels".to_string()));
+                        continue;
+                    }
+                    Err(e) => {
+                        report.skipped.push((mat_name, e));
+                        continue;
+                    }
+                };
+                let glow = if glow_name.is_empty() { None } else { decode(&glow_name).ok().flatten() };
+
+                let (dw, dh) = (diffuse.1 as usize, diffuse.2 as usize);
+                let mut team = vec![0u8; dw * dh * 4];
+                let mut any_paint = false;
+                for y in 0..dh {
+                    for x in 0..dw {
+                        let i = (y * dw + x) * 4;
+                        let r = diffuse.0[i + 3];
+                        let g = match &glow {
+                            Some((gp, gw, gh)) => {
+                                let gx = x * *gw as usize / dw;
+                                let gy = y * *gh as usize / dh;
+                                gp[(gy * *gw as usize + gx) * 4 + 3]
+                            }
+                            None => 255,
+                        };
+                        any_paint |= r < 255 || g < 255;
+                        team[i] = r;
+                        team[i + 1] = g;
+                        team[i + 2] = 0;
+                        team[i + 3] = 255;
+                    }
+                }
+                if !any_paint {
+                    report.skipped.push((mat_name, "diffuse and glow alpha are fully opaque (no paint areas)".to_string()));
+                    continue;
+                }
+
+                // Unique texture name derived from the material.
+                let mut name = format!("{}_TEAM", mat_name);
+                let mut n = 2;
+                while self
+                    .textures
+                    .iter()
+                    .chain(new_textures.iter())
+                    .any(|t| texture_name_key(&t.name) == texture_name_key(&name))
+                {
+                    name = format!("{}_TEAM{}", mat_name, n);
+                    n += 1;
+                }
+                new_textures.push(HODTexture {
+                    name: name.clone(),
+                    width: dw as u32,
+                    height: dh as u32,
+                    format: "DXT5".to_string(),
+                    png_preview: encode_b64_png_thumbnail(&team, dw as u32, dh as u32, 128),
+                    png_data: encode_b64_png_thumbnail(&team, dw as u32, dh as u32, 8192),
+                    source_path: None,
+                });
+                by_sources.push((key, name.clone()));
+                report.generated.push(name.clone());
+                name
+            };
+
+            // Bind to slot 2 ($team); slot 1 ($glow) may be empty, keep it so
+            // the writer's slot-addressed naming stays correct.
+            let mat = &mut self.materials[mat_index];
+            while mat.texture_maps.len() < 3 {
+                mat.texture_maps.push(String::new());
+            }
+            mat.texture_maps[2] = team_name;
+        }
+
+        self.textures.extend(new_textures);
+        self.textures_modified = true;
+        report
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    fn rgba_png_b64(w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> String {
+        let mut px = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                px.extend_from_slice(&f(x, y));
+            }
+        }
+        crate::texture_codec::encode_b64_png_thumbnail(&px, w, h, 8192).unwrap()
+    }
+
+    #[test]
+    fn team_texture_from_classic_alpha_masks() {
+        let tex = |name: &str, w: u32, h: u32, data: String| HODTexture {
+            name: name.to_string(),
+            width: w,
+            height: h,
+            format: "DXT5".to_string(),
+            png_preview: None,
+            png_data: Some(data),
+            source_path: None,
+        };
+        let mut model = HODModel::new();
+        // diffuse 4x4: left half base-paint (alpha 0); glow 2x2: top row stripe (alpha 0).
+        model.textures = vec![
+            tex("D", 4, 4, rgba_png_b64(4, 4, |x, _| [200, 10, 10, if x < 2 { 0 } else { 255 }])),
+            tex("G", 2, 2, rgba_png_b64(2, 2, |_, y| [1, 2, 3, if y == 0 { 0 } else { 255 }])),
+        ];
+        let mk = |name: &str, shader: &str, maps: Vec<&str>| HODMaterial {
+            name: name.to_string(),
+            shader_name: shader.to_string(),
+            texture_maps: maps.into_iter().map(String::from).collect(),
+            parameters: Vec::new(),
+            params: Vec::new(),
+        };
+        model.materials = vec![
+            mk("Skin", "ship", vec!["D", "G"]),
+            mk("SkinLod", "ship", vec!["D", "G"]),
+            mk("Badge", "badge", vec!["D", "G"]),
+        ];
+        let report = model.generate_team_textures_from_alpha();
+        assert_eq!(report.generated, vec!["Skin_TEAM".to_string()]);
+        assert_eq!(model.materials[0].texture_maps, vec!["D", "G", "Skin_TEAM"]);
+        // Same sources -> shared texture; non-ship shaders untouched.
+        assert_eq!(model.materials[1].texture_maps[2], "Skin_TEAM");
+        assert_eq!(model.materials[2].texture_maps.len(), 2);
+        let team = model.textures.iter().find(|t| t.name == "Skin_TEAM").unwrap();
+        assert_eq!((team.width, team.height), (4, 4));
+        let (px, w, _) = crate::texture_codec::decode_texture_png_rgba(team).unwrap().unwrap();
+        assert_eq!(w, 4);
+        let at = |x: usize, y: usize| &px[(y * 4 + x) * 4..(y * 4 + x) * 4 + 4];
+        assert_eq!(at(0, 0), &[0, 0, 0, 255]); // base + stripe paint
+        assert_eq!(at(3, 0), &[255, 0, 0, 255]); // stripe only
+        assert_eq!(at(0, 3), &[0, 255, 0, 255]); // base only
+        assert_eq!(at(3, 3), &[255, 255, 0, 255]); // plain hull
+        // Second run leaves it alone.
+        let again = model.generate_team_textures_from_alpha();
+        assert!(again.generated.is_empty());
+    }
     use super::*;
 
     fn identity_matrix() -> Matrix4 {
