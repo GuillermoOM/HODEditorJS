@@ -1867,6 +1867,16 @@ export const Viewport: React.FC<ViewportProps> = ({
                   uniform sampler2D teamMap;
                   uniform vec3 uColTeam;
                   uniform vec3 uColStripe;
+                  vec3 teamToGamma(vec3 c) { return mix(c * 12.92, 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
+                  vec3 teamToLinear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
+                  // HW2 Classic ship.fp tint, evaluated in gamma space like the original
+                  // (fixed-function, no sRGB handling). In linear space the 0.5 pivot is
+                  // far too dark and paint areas turn black. Do NOT "simplify" this.
+                  vec3 teamTint(vec3 diffLinear, vec3 teamLinear) {
+                    vec3 d = teamToGamma(diffLinear);
+                    vec3 t = teamToGamma(teamLinear);
+                    return teamToLinear(clamp((d - 0.5) + (d + 0.5) * t, 0.0, 1.0));
+                  }
                 ` + shader.fragmentShader;
 
                 shader.fragmentShader = shader.fragmentShader.replace(
@@ -1879,8 +1889,8 @@ export const Viewport: React.FC<ViewportProps> = ({
                     // ship.fp: (tex - 0.5) + (tex + 0.5) * team). Equals the flat team colour
                     // for a mid-grey texel, and keeps the panel detail under the paint.
                     vec3 diffRGB = diffuseColor.rgb;
-                    vec3 tintTeam = clamp((diffRGB - 0.5) + (diffRGB + 0.5) * uColTeam, 0.0, 1.0);
-                    vec3 tintStripe = clamp((diffRGB - 0.5) + (diffRGB + 0.5) * uColStripe, 0.0, 1.0);
+                    vec3 tintTeam = teamTint(diffRGB, uColTeam);
+                    vec3 tintStripe = teamTint(diffRGB, uColStripe);
                     vec3 paint = mix(tintTeam, diffRGB, texTeam.r);
                     paint = mix(tintStripe, paint, texTeam.g);
                     diffuseColor.rgb = paint;
