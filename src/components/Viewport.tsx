@@ -1875,8 +1875,14 @@ export const Viewport: React.FC<ViewportProps> = ({
                   #include <map_fragment>
                   #ifdef USE_MAP
                     vec4 texTeam = texture2D( teamMap, vMapUv );
-                    vec3 paint = mix(uColTeam, diffuseColor.rgb, texTeam.r);
-                    paint = mix(uColStripe, paint, texTeam.g);
+                    // Team colour modulates the diffuse instead of replacing it (HW2 Classic
+                    // ship.fp: (tex - 0.5) + (tex + 0.5) * team). Equals the flat team colour
+                    // for a mid-grey texel, and keeps the panel detail under the paint.
+                    vec3 diffRGB = diffuseColor.rgb;
+                    vec3 tintTeam = clamp((diffRGB - 0.5) + (diffRGB + 0.5) * uColTeam, 0.0, 1.0);
+                    vec3 tintStripe = clamp((diffRGB - 0.5) + (diffRGB + 0.5) * uColStripe, 0.0, 1.0);
+                    vec3 paint = mix(tintTeam, diffRGB, texTeam.r);
+                    paint = mix(tintStripe, paint, texTeam.g);
                     diffuseColor.rgb = paint;
                   #else
                     diffuseColor.rgb *= uColTeam;
