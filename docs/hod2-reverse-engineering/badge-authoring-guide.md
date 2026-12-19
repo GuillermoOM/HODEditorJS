@@ -61,6 +61,9 @@ proven; items under *Unverified* were not checked at all.
   the hull texture exactly over the panel the patch covers. The hull's panel detail continues seamlessly across the patch.
 * **The hole is real (user, Blender, 2026-12-19):** with the badge part hidden, the retail `hgn_battlecruiser` hull mesh shows an
   open rectangular gap at the badge spot (the interior geometry underneath is visible through it).
+* **The hole edge and the badge edge coincide exactly (user, Blender, 2026-12-19):** no gap and no overlap, so retail badges are
+  hull faces moved into their own part, not a free-floating quad. A badge tool should remove the hull triangles fully covered
+  by the patch and warn about partly covered ones (the patch does not follow the hull's edges), not clip by default.
 * **The patch is not necessarily a 4-vertex quad.** The battlecruiser's has 5 vertices / 3 triangles: an extra vertex on one
   edge lets the patch follow the hull's bend. A badge tool must accept any small convex triangle patch, not just quads.
 
