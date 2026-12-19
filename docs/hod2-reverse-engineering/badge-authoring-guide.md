@@ -50,9 +50,21 @@ proven; items under *Unverified* were not checked at all.
   (`Badges/*.tga`) at run time (retail default profile: `Hiigaran.tga`).
 * Do not give the badge material its own diffuse/glow images (that is the HW2 Classic layout, see below).
 
+## Observed on retail (2026-12-19)
+
+* **The badge patch replaces the hull surface, it is not floated above it.** Rough check (hull triangle centroids inside the
+  badge's padded bounding box, LOD 0) on five retail ships: `hgn_battlecruiser`, `vgr_battlecruiser` and `hgn_destroyer`'s
+  second badge have no hull triangles there; `hgn_destroyer`'s first badge and `hgn_carrier` have one coplanar triangle in
+  the box; `hgn_scout` is inconclusive (small quad in a dense area). So the hull has a hole where the badge goes.
+* **Confirmed in Blender on retail `hgn_battlecruiser` (user, 2026-12-19):** the badge is its own mesh part with its own
+  material (`Badge0_MAT`) whose base colour is the hull's `Hgn_BattleCruiser_Main_DIFF` texture, and its UV0 island sits on
+  the hull texture exactly over the panel the patch covers. The hull's panel detail continues seamlessly across the patch.
+* **The patch is not necessarily a 4-vertex quad.** The battlecruiser's has 5 vertices / 3 triangles: an extra vertex on one
+  edge lets the patch follow the hull's bend. A badge tool must accept any small convex triangle patch, not just quads.
+
 ## Unverified
 
-* Whether retail floats the quad slightly above the hull to avoid z-fighting (quad position vs hull surface not compared).
+* Whether the hole is required (does overlaying a coplanar badge quad on an intact hull z-fight in game?). Retail never does it.
 * Whether mixing `badge` and plain `ship` materials inside one group is allowed. Every retail example uses separate groups.
 
 ## What HODEditorJS supports today
