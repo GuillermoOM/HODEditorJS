@@ -297,6 +297,7 @@ impl HODModel {
         }
 
         self.orient_classic_engine_nozzles();
+        self.convert_classic_badges();
         self.is_v2 = true;
     }
 
@@ -379,6 +380,133 @@ impl HODModel {
             joint.local_transform = compose_joint_matrix(pos, rot, bounds.clone());
             joint.scale = Some(bounds);
         }
+    }
+
+    /// HW2 Classic badge quads carry their own mask/diffuse/glow textures and UV0 in
+    /// `u in [1, 2)` over that badge image. HWRM badges are different: the `badge`
+    /// material reuses the host ship's textures (KB section 7), UV0 addresses the hull
+    /// texture under the badge and UV1 (vertex mask 0x10) is the decal UV. Retail check on
+    /// hgn_battlecruiser: identical quad positions, retail UV1 = classic UV0 normalised
+    /// to 0..1. Converted unchanged, the quad drew the classic badge textures in the HWRM
+    /// DIFF/GLOW/TEAM slots (a yellow square in the team preview).
+    ///
+    /// For each classic badge part: UV1 = classic UV0 normalised over the part, UV0 =
+    /// hull UV at the closest point on the host ship material's triangles in the same
+    /// mesh, and the badge material takes over the host material's texture bindings.
+    pub fn convert_classic_badges(&mut self) {
+        let badge_mats: Vec<usize> = self
+            .materials
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.shader_name.eq_ignore_ascii_case("badge"))
+            .map(|(i, _)| i)
+            .collect();
+        if badge_mats.is_empty() {
+            return;
+        }
+
+        let mut host_of: Vec<(usize, usize)> = Vec::new(); // (badge material, host material)
+        for mi in 0..self.meshes.len() {
+            // Host = the ship-shader material with the most vertices in this mesh.
+            let mut counts: Vec<(usize, usize)> = Vec::new();
+            for part in &self.meshes[mi].parts {
+                if self.materials.get(part.material_index).map_or(false, |m| m.shader_name.eq_ignore_ascii_case("ship")) {
+                    match counts.iter_mut().find(|(m, _)| *m == part.material_index) {
+                        Some(c) => c.1 += part.vertices.len(),
+                        None => counts.push((part.material_index, part.vertices.len())),
+                    }
+                }
+            }
+            let Some(&(host, _)) = counts.iter().max_by_key(|(_, n)| *n) else { continue };
+
+            // Hull triangles (position, uv) of the host material.
+            let mut tris: Vec<([[f32; 3]; 3], [[f32; 2]; 3])> = Vec::new();
+            for part in &self.meshes[mi].parts {
+                if part.material_index != host {
+                    continue;
+                }
+                for t in part.indices.chunks(3) {
+                    if t.len() < 3 {
+                        continue;
+                    }
+                    let vs: Vec<&HODVertex> = t.iter().filter_map(|&i| part.vertices.get(i as usize)).collect();
+                    if vs.len() < 3 || vs.iter().any(|v| v.uv.is_none()) {
+                        continue;
+                    }
+                    let pos = |v: &HODVertex| [v.position.x, v.position.y, v.position.z];
+                    let uv = |v: &HODVertex| {
+                        let u = v.uv.as_ref().unwrap();
+                        [u.u, u.v]
+                    };
+                    tris.push(([pos(vs[0]), pos(vs[1]), pos(vs[2])], [uv(vs[0]), uv(vs[1]), uv(vs[2])]));
+                }
+            }
+            if tris.is_empty() {
+                continue;
+            }
+
+            for pi in 0..self.meshes[mi].parts.len() {
+                let part = &mut self.meshes[mi].parts[pi];
+                if !badge_mats.contains(&part.material_index) || part.vertices.iter().any(|v| v.uv1.is_some()) {
+                    continue;
+                }
+                // Classic badge UVs live outside the hull's 0..1 range (u in [1, 2)).
+                if !part.vertices.iter().all(|v| v.uv.as_ref().map_or(false, |u| u.u >= 0.9)) {
+                    continue;
+                }
+                let (mut u0, mut u1, mut v0, mut v1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+                for v in &part.vertices {
+                    let u = v.uv.as_ref().unwrap();
+                    u0 = u0.min(u.u);
+                    u1 = u1.max(u.u);
+                    v0 = v0.min(u.v);
+                    v1 = v1.max(u.v);
+                }
+                let (du, dv) = ((u1 - u0).max(1e-6), (v1 - v0).max(1e-6));
+                for v in &mut part.vertices {
+                    let old = v.uv.clone().unwrap();
+                    v.uv1 = Some(Vector2 { u: (old.u - u0) / du, v: (old.v - v0) / dv });
+                    let p = [v.position.x, v.position.y, v.position.z];
+                    let mut best = (f32::MAX, [0.0f32; 2]);
+                    for (tp, tuv) in &tris {
+                        let (d2, bary) = closest_point_on_triangle(p, tp);
+                        if d2 < best.0 {
+                            best = (
+                                d2,
+                                [
+                                    bary[0] * tuv[0][0] + bary[1] * tuv[1][0] + bary[2] * tuv[2][0],
+                                    bary[0] * tuv[0][1] + bary[1] * tuv[1][1] + bary[2] * tuv[2][1],
+                                ],
+                            );
+                        }
+                    }
+                    v.uv = Some(Vector2 { u: best.1[0], v: best.1[1] });
+                }
+                part.vertex_mask |= 0x10;
+                let badge_mat = part.material_index;
+                if !host_of.contains(&(badge_mat, host)) {
+                    host_of.push((badge_mat, host));
+                }
+            }
+        }
+
+        let mut dropped: Vec<String> = Vec::new();
+        for (badge, host) in host_of {
+            let host_maps = self.materials[host].texture_maps.clone();
+            let host_params = self.materials[host].params.clone();
+            dropped.extend(self.materials[badge].texture_maps.iter().filter(|t| !t.is_empty()).cloned());
+            self.materials[badge].texture_maps = host_maps;
+            self.materials[badge].params = host_params;
+        }
+        // Classic badge images that nothing references any more.
+        let still_used: Vec<String> = self
+            .materials
+            .iter()
+            .flat_map(|m| m.texture_maps.iter().map(|t| t.to_lowercase()))
+            .collect();
+        self.textures.retain(|t| {
+            !dropped.iter().any(|d| d.eq_ignore_ascii_case(&t.name)) || still_used.contains(&t.name.to_lowercase())
+        });
     }
 
     pub fn clean_hierarchy(&mut self) {
@@ -870,6 +998,60 @@ impl HODModel {
     }
 }
 
+/// Closest point on triangle `t` to `p` (Ericson, Real-Time Collision Detection 5.1.5).
+/// Returns (squared distance, barycentric weights of the closest point).
+fn closest_point_on_triangle(p: [f32; 3], t: &[[f32; 3]; 3]) -> (f32, [f32; 3]) {
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let (a, b, c) = (t[0], t[1], t[2]);
+    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
+    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
+    let bary = if d1 <= 0.0 && d2 <= 0.0 {
+        [1.0, 0.0, 0.0]
+    } else {
+        let bp = sub(p, b);
+        let (d3, d4) = (dot(ab, bp), dot(ac, bp));
+        if d3 >= 0.0 && d4 <= d3 {
+            [0.0, 1.0, 0.0]
+        } else {
+            let vc = d1 * d4 - d3 * d2;
+            if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+                let v = d1 / (d1 - d3);
+                [1.0 - v, v, 0.0]
+            } else {
+                let cp = sub(p, c);
+                let (d5, d6) = (dot(ab, cp), dot(ac, cp));
+                if d6 >= 0.0 && d5 <= d6 {
+                    [0.0, 0.0, 1.0]
+                } else {
+                    let vb = d5 * d2 - d1 * d6;
+                    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+                        let w = d2 / (d2 - d6);
+                        [1.0 - w, 0.0, w]
+                    } else {
+                        let va = d3 * d6 - d5 * d4;
+                        if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+                            let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+                            [0.0, 1.0 - w, w]
+                        } else {
+                            let denom = 1.0 / (va + vb + vc);
+                            let (v, w) = (vb * denom, vc * denom);
+                            [1.0 - v - w, v, w]
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let q = [
+        bary[0] * a[0] + bary[1] * b[0] + bary[2] * c[0],
+        bary[0] * a[1] + bary[1] * b[1] + bary[2] * c[1],
+        bary[0] * a[2] + bary[1] * b[2] + bary[2] * c[2],
+    ];
+    let d = sub(p, q);
+    (dot(d, d), bary)
+}
+
 /// Group stem for a generated team texture: the diffuse texture's name without
 /// its compression suffix, `[n]` layer selector or role suffix.
 fn team_texture_base_name(diffuse_name: &str, format: &str, fallback: &str) -> String {
@@ -1048,6 +1230,34 @@ impl HODModel {
             mat.texture_maps[2] = team_name;
         }
 
+        // Retail badge materials bind the same textures as their host ship material
+        // (see `convert_classic_badges`), so they get the team texture as well.
+        for bi in 0..self.materials.len() {
+            let b = &self.materials[bi];
+            if !b.shader_name.eq_ignore_ascii_case("badge")
+                || b.texture_maps.get(2).map_or(false, |t| !t.is_empty())
+                || b.texture_maps.first().map_or(true, |t| t.is_empty())
+            {
+                continue;
+            }
+            let team = self
+                .materials
+                .iter()
+                .find(|m| {
+                    m.shader_name.eq_ignore_ascii_case("ship")
+                        && m.texture_maps.first() == b.texture_maps.first()
+                        && m.texture_maps.get(2).map_or(false, |t| !t.is_empty())
+                })
+                .map(|m| m.texture_maps[2].clone());
+            if let Some(team) = team {
+                let b = &mut self.materials[bi];
+                while b.texture_maps.len() < 3 {
+                    b.texture_maps.push(String::new());
+                }
+                b.texture_maps[2] = team;
+            }
+        }
+
         self.textures.extend(new_textures);
         self.textures_modified = true;
         report
@@ -1056,6 +1266,80 @@ impl HODModel {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn classic_badge_quad_is_rebuilt_in_hwrm_form() {
+        let vtx = |x: f32, y: f32, uv: (f32, f32)| HODVertex {
+            position: Vector3 { x, y, z: 0.0 },
+            normal: None,
+            color: None,
+            uv: Some(Vector2 { u: uv.0, v: uv.1 }),
+            uv1: None,
+            uv2: None,
+            tangent: None,
+            binormal: None,
+            skinning_data: None,
+        };
+        let mat = |name: &str, shader: &str, maps: &[&str]| HODMaterial {
+            name: name.to_string(),
+            shader_name: shader.to_string(),
+            texture_maps: maps.iter().map(|s| s.to_string()).collect(),
+            parameters: Vec::new(),
+            params: Vec::new(),
+        };
+        let tex = |n: &str| HODTexture {
+            name: n.to_string(),
+            width: 4,
+            height: 4,
+            format: "DXT5".to_string(),
+            png_preview: None,
+            png_data: None,
+            source_path: None,
+        };
+        let mut model = HODModel::new();
+        model.textures = vec![tex("D"), tex("G"), tex("B1"), tex("B2")];
+        model.materials = vec![
+            mat("Main", "ship", &["D", "G"]),
+            mat("Badge0_MAT", "badge", &["B1", "B2", "B1"]),
+        ];
+        // Hull: unit square on z=0 with uv = (x*0.5, y*0.5); two triangles.
+        let hull = HODMeshPart {
+            material_index: 0,
+            vertex_mask: 0x1b,
+            vertices: vec![vtx(0.0, 0.0, (0.0, 0.0)), vtx(10.0, 0.0, (5.0, 0.0)), vtx(0.0, 10.0, (0.0, 5.0)), vtx(10.0, 10.0, (5.0, 5.0))],
+            indices: vec![0, 1, 2, 1, 3, 2],
+        };
+        // Badge quad lying on the hull at x,y in [2,4], classic uv in [1,2) x [0,1].
+        let badge = HODMeshPart {
+            material_index: 1,
+            vertex_mask: 0x1b,
+            vertices: vec![vtx(2.0, 2.0, (1.0, 0.0)), vtx(4.0, 2.0, (2.0, 0.0)), vtx(2.0, 4.0, (1.0, 1.0)), vtx(4.0, 4.0, (2.0, 1.0))],
+            indices: vec![0, 1, 2, 1, 3, 2],
+        };
+        model.meshes = vec![HODMesh {
+            name: "Root_mesh".to_string(),
+            parent_name: "Root".to_string(),
+            lod: 0,
+            has_mult_tags: false,
+            parts: vec![hull, badge],
+        }];
+        model.convert_classic_badges();
+        let b = &model.meshes[0].parts[1];
+        assert_eq!(b.vertex_mask & 0x10, 0x10);
+        let uv0 = |i: usize| { let u = b.vertices[i].uv.as_ref().unwrap(); (u.u, u.v) };
+        let uv1 = |i: usize| { let u = b.vertices[i].uv1.as_ref().unwrap(); (u.u, u.v) };
+        // Hull uv at (2,2) = (1,1), at (4,4) = (2,2).
+        assert!((uv0(0).0 - 1.0).abs() < 1e-4 && (uv0(0).1 - 1.0).abs() < 1e-4);
+        assert!((uv0(3).0 - 2.0).abs() < 1e-4 && (uv0(3).1 - 2.0).abs() < 1e-4);
+        // Decal uv normalised to 0..1.
+        assert_eq!(uv1(0), (0.0, 0.0));
+        assert_eq!(uv1(3), (1.0, 1.0));
+        // Badge material now uses the host's textures; classic badge images dropped.
+        assert_eq!(model.materials[1].texture_maps, vec!["D", "G"]);
+        assert!(model.textures.iter().all(|t| t.name != "B1" && t.name != "B2"));
+        // Hull part untouched.
+        assert!(model.meshes[0].parts[0].vertices.iter().all(|v| v.uv1.is_none()));
+    }
 
     fn glow_at(parent: &str, z: f32) -> HODEngineGlow {
         let v = |z: f32| HODVertex {
@@ -1157,9 +1441,10 @@ mod tests {
         let report = model.generate_team_textures_from_alpha();
         assert_eq!(report.generated, vec!["D_TEAMDXT5".to_string()]);
         assert_eq!(model.materials[0].texture_maps, vec!["D", "G", "D_TEAMDXT5"]);
-        // Same sources -> shared texture; non-ship shaders untouched.
+        // Same sources -> shared texture.
         assert_eq!(model.materials[1].texture_maps[2], "D_TEAMDXT5");
-        assert_eq!(model.materials[2].texture_maps.len(), 2);
+        // A badge sharing the ship's diffuse follows it (retail badges bind all four slots).
+        assert_eq!(model.materials[2].texture_maps, vec!["D", "G", "D_TEAMDXT5"]);
         let team = model.textures.iter().find(|t| t.name == "D_TEAMDXT5").unwrap();
         assert_eq!((team.width, team.height), (4, 4));
         let (px, w, _) = crate::texture_codec::decode_texture_png_rgba(team).unwrap().unwrap();

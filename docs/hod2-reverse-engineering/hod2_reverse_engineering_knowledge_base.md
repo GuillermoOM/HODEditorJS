@@ -257,6 +257,8 @@ Badges (player insignias) are implemented as distinct `Material` blocks where th
 
 *   **Engine nozzle orientation (classic -> HWRM):** HW2C nozzle joints carry no flip (rotation as authored, HIER triple = real scale (1,1,1), zeroed on upgrade). The same glow meshes in HWRM sit under a nozzle with HIER bounds `(pi, 0, pi)` so that the shell (+z) leaves through the stern (-z). `upgrade_v1_to_v2` re-creates that per nozzle whenever the glow shell points to ship-space +z. Verified on 26 of 28 ships present in both extracts.
 
+*   **Classic -> HWRM badge conversion (verified on `hgn_battlecruiser`, 2026-12-19):** the classic badge quad has the same positions as the retail one but UV0 = `u in [1,2) x v in [0,1]` over its own badge images (STAT `$mask/$diffuse/$glow`). Retail: UV1 = that UV0 normalised to 0..1, UV0 = hull-texture UV under the badge, material = host ship textures. `convert_classic_badges` rebuilds this; without it the classic badge images land in the HWRM DIFF/GLOW/TEAM slots.
+
 ### Vanilla collision meshes are tight, concave and low-poly (not convex hulls)
 Vanilla COLD meshes follow the hull at about LOD0 volume (collision volume / LOD0 volume ~0.9-1.05), are concave and hold roughly 60-400 triangles whatever the ship size (battlecruiser 260, corvette ~300, small junk ~74). The editor therefore generates collision by welding and simplifying the selected visible meshes (no inflation) instead of an inflated convex hull; see `collision.rs::generate_tight_collision`.
 
