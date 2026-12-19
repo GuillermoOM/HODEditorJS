@@ -930,23 +930,29 @@ export const Viewport: React.FC<ViewportProps> = ({
       renderer.domElement.addEventListener("dragstart", handlePrevent);
       renderer.domElement.addEventListener("selectstart", handlePrevent);
 
-      // 2. Add Cinematic Stellar Space Lighting (Distant Sun + Nebula Bounce/Fill)
-      // Deep Space Ambient Fill
-      const ambientLight = new THREE.AmbientLight("#080c14", 0.18);
-      scene.add(ambientLight);
+      // 2. Lighting rig: key sun + cool fill + soft sky/ground bounce.
+      // three.js >= r155 uses physical light units: a directional light contributes
+      // albedo * intensity * cos / PI and ambient/hemisphere light is divided by PI too.
+      // The old rig (near-black ambient #080c14 at 0.18, fill from BELOW the horizon)
+      // left every surface facing away from the sun at ~1-2% brightness, i.e. black.
+      // Intensities here are therefore around PI-scaled. Do NOT lower the ambient/fill
+      // without checking a ship whose hull slopes away from the sun (hgn_battlecruiser).
+      const skyBounce = new THREE.HemisphereLight("#9fb4d4", "#2a2f3a", 0.9);
+      scene.add(skyBounce);
 
-      // The Distant Sun (Bright, crisp neutral white stellar light)
-      const sunLight = new THREE.DirectionalLight("#ffffff", 1.6);
+      // The distant sun (key light)
+      const sunLight = new THREE.DirectionalLight("#ffffff", 2.8);
       sunLight.position.set(150, 80, 100);
       scene.add(sunLight);
 
-      // Cool Nebula Glow (Opposite fill light to softly illuminate shadowed areas)
-      const nebulaFill = new THREE.DirectionalLight("#355c7d", 0.7);
-      nebulaFill.position.set(-150, -40, -100);
+      // Cool nebula fill from the opposite side, slightly above the horizon so
+      // surfaces sloping away from the sun still receive light.
+      const nebulaFill = new THREE.DirectionalLight("#7f9fc4", 1.0);
+      nebulaFill.position.set(-150, 40, -100);
       scene.add(nebulaFill);
 
-      // Warm Dust Reflection (Bottom-up bounce light simulating stellar dust reflections)
-      const dustBounce = new THREE.DirectionalLight("#ffd1a9", 0.3);
+      // Warm dust reflection (bottom-up bounce)
+      const dustBounce = new THREE.DirectionalLight("#ffd1a9", 0.5);
       dustBounce.position.set(0, -100, 0);
       scene.add(dustBounce);
 
