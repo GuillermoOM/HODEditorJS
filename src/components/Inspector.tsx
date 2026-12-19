@@ -2912,11 +2912,38 @@ export const Inspector: React.FC<InspectorProps> = ({
       const handleTextureGroupChange = (groupName: string) => {
         const groups = parseTextureGroups(model.textures || []);
         const group = groups.find(g => g.baseName === groupName);
-        
+
+        // TRAP COMMENT: slots are filled by role suffix (_DIFF/_GLOW/...). A group whose textures carry no
+        // suffix (classic names such as "insig1", "Bomber05-01-Glow") matches NO slot, which used to wipe all
+        // slots of the material and leave "(None)" with every other such group doing the same, so the user
+        // could not get a texture back. Never wipe on a failed match; only "(None)" clears the slots.
+        if (group) {
+          const target = model.materials.find(m => m.name === material.name);
+          const slots = getExpectedSlots(target?.shader_name || "", target?.texture_maps || []);
+          const anyRoleMatch = slots.some(slotLabel => {
+            const t = slotLabel.match(/\((.*?)\)/);
+            return !!t && !!findTextureForSlot(group, "_" + t[1]);
+          });
+          if (!anyRoleMatch) {
+            if (group.textures.length === 1) {
+              // One untyped texture: bind it to the first (diffuse) slot, keep the other slots as they are.
+              const only = group.textures[0].originalName;
+              const kept = slots.map((_, i) => (i === 0 ? only : target?.texture_maps?.[i] ?? ""));
+              onModelChange?.({
+                ...model,
+                materials: model.materials.map(m => (m.name === material.name ? { ...m, texture_maps: kept } : m)),
+              });
+            } else {
+              alert(`Texture group "${group.baseName}" has no textures with a role suffix (_DIFF, _GLOW, _TEAM, _NORM...), so it cannot fill the material slots. The material was left unchanged.`);
+            }
+            return;
+          }
+        }
+
         const updatedMaterials = model.materials.map(m => {
           if (m.name === material.name) {
             const expectedSlots = getExpectedSlots(m.shader_name || "", m.texture_maps || []);
-            
+
             const newMaps = expectedSlots.map(slotLabel => {
               if (!group) return "";
               
