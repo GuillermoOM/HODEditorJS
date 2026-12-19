@@ -255,6 +255,8 @@ Badges (player insignias) are implemented as distinct `Material` blocks where th
 *   Painted pixels in HW2C masks are alpha 1, not 0 (hgn_scout: 25.6% = 1, 61.8% = 255), so test for `< ~16`, never `== 0`.
 *   HW2C ship HODs have VERS 0x200 but no POOL: mesh/texture data is inline, so `is_v2` (= POOL present) is false in the parser and LMIP textures are `[len name][fourcc][mip count][w][h][mip0 texels]...`; the later mips are interleaved `[w][h][texels]`, which the editor ignores (it only decodes mip 0 and regenerates mips on save).
 
+*   **Engine nozzle orientation (classic -> HWRM):** HW2C nozzle joints carry no flip (rotation as authored, HIER triple = real scale (1,1,1), zeroed on upgrade). The same glow meshes in HWRM sit under a nozzle with HIER bounds `(pi, 0, pi)` so that the shell (+z) leaves through the stern (-z). `upgrade_v1_to_v2` re-creates that per nozzle whenever the glow shell points to ship-space +z. Verified on 26 of 28 ships present in both extracts.
+
 ### Vanilla collision meshes are tight, concave and low-poly (not convex hulls)
 Vanilla COLD meshes follow the hull at about LOD0 volume (collision volume / LOD0 volume ~0.9-1.05), are concave and hold roughly 60-400 triangles whatever the ship size (battlecruiser 260, corvette ~300, small junk ~74). The editor therefore generates collision by welding and simplifying the selected visible meshes (no inflation) instead of an inflated convex hull; see `collision.rs::generate_tight_collision`.
 

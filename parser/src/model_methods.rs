@@ -296,7 +296,89 @@ impl HODModel {
             }
         }
 
+        self.orient_classic_engine_nozzles();
         self.is_v2 = true;
+    }
+
+    /// HW2 Classic engine glow shells extend along the nozzle's local +z with a plain
+    /// nozzle matrix, while HWRM expects the shell (+z) to leave through the stern and
+    /// stores a (pi, 0, pi) HIER bounds triple on those nozzles (hgn_battlecruiser:
+    /// classic EngineNozzle1 rot 0 / bounds 0, retail HWRM bounds (pi, 0, pi), identical
+    /// LOD1/LOD2 glow meshes). Converted unchanged the glows point into the hull. So for
+    /// every nozzle whose glow shells point toward the bow in ship space (+z; the stern
+    /// is -z), add the (pi, 0, pi) bounds. Decided per nozzle from the data, because
+    /// retail small craft keep zero bounds.
+    pub fn orient_classic_engine_nozzles(&mut self) {
+        use std::collections::HashMap;
+        if self.engine_glows.is_empty() {
+            return;
+        }
+        let by_name: HashMap<String, usize> = self
+            .joints
+            .iter()
+            .enumerate()
+            .map(|(i, j)| (j.name.clone(), i))
+            .collect();
+
+        // Row-vector convention: global = local * parent_global.
+        let mul = |a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]| {
+            let mut r = [[0.0f32; 4]; 4];
+            for i in 0..4 {
+                for j in 0..4 {
+                    r[i][j] = (0..4).map(|k| a[i][k] * b[k][j]).sum();
+                }
+            }
+            r
+        };
+        let global = |start: usize| -> [[f32; 4]; 4] {
+            let mut m = self.joints[start].local_transform.m;
+            let mut cur = start;
+            let mut guard = 0;
+            while let Some(parent) = self.joints[cur].parent_name.as_ref().and_then(|p| by_name.get(p)) {
+                cur = *parent;
+                m = mul(&m, &self.joints[cur].local_transform.m);
+                guard += 1;
+                if guard > 256 {
+                    break;
+                }
+            }
+            m
+        };
+
+        // Mean shell direction per parent joint (LOD0..2 glows of one nozzle share it).
+        let mut dirs: HashMap<usize, f32> = HashMap::new();
+        for glow in &self.engine_glows {
+            let Some(&ji) = by_name.get(&glow.parent_name) else { continue };
+            let (mut c, mut n) = ([0.0f32; 3], 0.0f32);
+            for part in &glow.mesh.parts {
+                for v in &part.vertices {
+                    c[0] += v.position.x;
+                    c[1] += v.position.y;
+                    c[2] += v.position.z;
+                    n += 1.0;
+                }
+            }
+            if n == 0.0 {
+                continue;
+            }
+            let c = [c[0] / n, c[1] / n, c[2] / n];
+            let g = global(ji);
+            // World-space z of the local centroid direction (rotation part only).
+            let world_z = c[0] * g[0][2] + c[1] * g[1][2] + c[2] * g[2][2];
+            *dirs.entry(ji).or_insert(0.0) += world_z;
+        }
+
+        for (ji, world_z) in dirs {
+            if world_z <= 0.0 {
+                continue;
+            }
+            let joint = &mut self.joints[ji];
+            let pos = joint.position.clone().unwrap_or(Vector3 { x: 0.0, y: 0.0, z: 0.0 });
+            let rot = joint.rotation.clone().unwrap_or(Vector3 { x: 0.0, y: 0.0, z: 0.0 });
+            let bounds = Vector3 { x: std::f32::consts::PI, y: 0.0, z: std::f32::consts::PI };
+            joint.local_transform = compose_joint_matrix(pos, rot, bounds.clone());
+            joint.scale = Some(bounds);
+        }
     }
 
     pub fn clean_hierarchy(&mut self) {
@@ -974,6 +1056,64 @@ impl HODModel {
 
 #[cfg(test)]
 mod tests {
+
+    fn glow_at(parent: &str, z: f32) -> HODEngineGlow {
+        let v = |z: f32| HODVertex {
+            position: Vector3 { x: 0.0, y: 0.0, z },
+            normal: None,
+            color: None,
+            uv: None,
+            uv1: None,
+            uv2: None,
+            tangent: None,
+            binormal: None,
+            skinning_data: None,
+        };
+        HODEngineGlow {
+            name: "EngineGlow1".to_string(),
+            parent_name: parent.to_string(),
+            lod: 0,
+            mesh: HODMesh {
+                name: "EngineGlow1".to_string(),
+                parent_name: parent.to_string(),
+                lod: 0,
+                has_mult_tags: false,
+                parts: vec![HODMeshPart {
+                    material_index: 0,
+                    vertex_mask: 0,
+                    vertices: vec![v(z), v(z * 2.0)],
+                    indices: vec![0, 1, 0],
+                }],
+            },
+        }
+    }
+
+    fn nozzle(name: &str) -> HODJoint {
+        let zero = Vector3 { x: 0.0, y: 0.0, z: 0.0 };
+        HODJoint {
+            name: name.to_string(),
+            parent_name: None,
+            local_transform: identity_matrix(),
+            position: Some(zero.clone()),
+            rotation: Some(zero.clone()),
+            scale: Some(zero),
+        }
+    }
+
+    #[test]
+    fn classic_nozzle_gets_pi_bounds_only_when_glow_points_to_the_bow() {
+        let mut model = HODModel::new();
+        model.joints = vec![nozzle("EngineNozzle1"), nozzle("EngineNozzle2")];
+        model.engine_glows = vec![glow_at("EngineNozzle1", 10.0), glow_at("EngineNozzle2", -10.0)];
+        model.upgrade_v1_to_v2();
+        let pi = std::f32::consts::PI;
+        let b1 = model.joints[0].scale.clone().unwrap();
+        assert_eq!((b1.x, b1.y, b1.z), (pi, 0.0, pi));
+        // Ry(pi): the joint's local +z now points to world -z (out of the stern).
+        assert!((model.joints[0].local_transform.m[2][2] + 1.0).abs() < 1e-4);
+        let b2 = model.joints[1].scale.clone().unwrap();
+        assert_eq!((b2.x, b2.y, b2.z), (0.0, 0.0, 0.0));
+    }
 
     fn rgba_png_b64(w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> String {
         let mut px = Vec::new();
